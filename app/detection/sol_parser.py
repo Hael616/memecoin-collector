@@ -406,6 +406,7 @@ def get_trade_summary(
         "mint": trade["token_mint"],
         "sol_amount": float(trade["quote_sol"]),
         "token_amount": float(delta),
+        "token_decimals": decimals,
         "program": "pump.fun",
     }
 

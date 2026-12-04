@@ -22,6 +22,7 @@ class ObservationSnapshot:
     # Token state metrics
     price: Decimal | None = None
     market_cap: Decimal | None = None
+    market_cap_sol: Decimal | None = None
     liquidity: Decimal | None = None
     liquidity_unit: str | None = None
     liquidity_sol: Decimal | None = None

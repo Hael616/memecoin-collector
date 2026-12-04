@@ -13,6 +13,7 @@ class Trade:
     token_amount: float
     program: str = "pump.fun"
     latency_ms: dict[str, float] = field(default_factory=dict)
+    token_decimals: int | None = None
 
     @classmethod
     def from_summary(
@@ -28,6 +29,7 @@ class Trade:
             token_amount=float(summary["token_amount"]),
             program=summary.get("program", "pump.fun"),
             latency_ms=latency_ms or {},
+            token_decimals=summary.get("token_decimals"),
         )
 
     @property
@@ -50,4 +52,5 @@ class Trade:
             "token_amount": self.token_amount,
             "program": self.program,
             "latency_ms": self.latency_ms,
+            "token_decimals": self.token_decimals,
         }

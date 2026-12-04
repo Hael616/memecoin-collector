@@ -61,6 +61,7 @@ def test_sell_summary_uses_wallet_balance_delta_when_wrapped_sol_is_closed():
     assert summary["side"] == "sell"
     assert summary["sol_amount"] == 0.100005
     assert summary["token_amount"] == -1.0
+    assert summary["token_decimals"] == 6
 
 
 def test_get_pumpfun_trade_identifies_real_quote_amount_from_instruction_data():
@@ -257,6 +258,7 @@ def test_trade_summary_matches_public_contract():
     assert summary["mint"] == mint
     assert summary["sol_amount"] == 1.2
     assert summary["token_amount"] == 1.0
+    assert summary["token_decimals"] == 9
     assert summary["program"] == "pump.fun"
 
 
@@ -320,3 +322,4 @@ def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():
     assert summary["side"] == "buy"
     assert summary["sol_amount"] == 0.1
     assert summary["token_amount"] == 0.25
+    assert summary["token_decimals"] == 6

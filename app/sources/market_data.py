@@ -247,6 +247,7 @@ class MarketDataLayer:
                 for field in (
                     "liquidity_sol",
                     "price_sol",
+                    "market_cap_sol",
                     "bonding_curve_complete",
                     "virtual_sol_reserves",
                     "virtual_token_reserves",
@@ -281,6 +282,7 @@ class MarketDataLayer:
                         for field in (
                             "liquidity_sol",
                             "price_sol",
+                            "market_cap_sol",
                             "bonding_curve_complete",
                             "virtual_sol_reserves",
                             "virtual_token_reserves",
@@ -291,27 +293,30 @@ class MarketDataLayer:
                 if current.get("source") == "solana":
                     current["source"] = "+".join(
                         dict.fromkeys(
-                            ["solana"]
-                            + supplementary.get("source", "").split("+")
+                            part
+                            for part in [
+                                "solana",
+                                *supplementary.get("source", "").split("+"),
+                            ]
+                            if part
                         )
                     )
                 elif not current.get("source"):
                     current["source"] = supplementary.get("source", "unknown")
             self._last_supplementary[mint] = now
 
-        if (
-            current.get("market_cap") is None
-            and current.get("token_total_supply") is not None
-            and current.get("price_sol") is not None
-            and current.get("sol_price_usd") is not None
-        ):
-            current["market_cap"] = (
-                Decimal(current["token_total_supply"])
-                / Decimal("1000000")
-                * current["price_sol"]
-                * current["sol_price_usd"]
-            )
-            current.setdefault("sources", {})["market_cap"] = "solana_derived"
+        if current.get("sol_price_usd") is not None:
+            if current.get("price") is None and current.get("price_sol") is not None:
+                current["price"] = current["price_sol"] * current["sol_price_usd"]
+                current.setdefault("sources", {})["price"] = "solana_derived"
+            if (
+                current.get("market_cap") is None
+                and current.get("market_cap_sol") is not None
+            ):
+                current["market_cap"] = (
+                    current["market_cap_sol"] * current["sol_price_usd"]
+                )
+                current.setdefault("sources", {})["market_cap"] = "solana_derived"
 
         if current.get("liquidity_sol") is not None:
             if current.get("sol_price_usd") is not None:
@@ -361,7 +366,7 @@ class MarketDataLayer:
             await asyncio.gather(task, return_exceptions=True)
         self._current.pop(mint, None)
         self._last_supplementary.pop(mint, None)
-        self.onchain._selected_accounts.pop(mint, None)
+        self.onchain.forget(mint)
 
     async def get_state(self, mint: str, client: httpx.AsyncClient) -> dict[str, Any]:
         """Return current cached state; snapshots do not poll providers."""

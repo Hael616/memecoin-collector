@@ -113,13 +113,28 @@ async def process_signature(
     entry_snapshot = None
     if trade.side == "buy":
         observed_at = datetime.now(timezone.utc)
-        entry_snapshot = create_entry_snapshot(
-            trade,
-            observed_at=observed_at,
-            slot=transaction.get("slot"),
-            raw_reference={"signature": trade.signature},
+        account_candidates = transaction_account_candidates(transaction)
+        await market_data.start_tracking(
+            trade.mint,
+            http_client,
+            account_candidates,
         )
-        repository.save_entry_snapshot(entry_snapshot)
+        try:
+            entry_state = market_data.get_current_state(trade.mint)
+            entry_snapshot = create_entry_snapshot(
+                trade,
+                observed_at=observed_at,
+                slot=transaction.get("slot"),
+                raw_reference={
+                    "signature": trade.signature,
+                    "onchain": entry_state.get("raw_reference"),
+                },
+                onchain_state=entry_state,
+            )
+            repository.save_entry_snapshot(entry_snapshot)
+        except Exception:
+            await market_data.stop_tracking(trade.mint)
+            raise
 
     if trade.side == "sell":
         active_task = active_observations.pop(trade.mint, None)
@@ -129,13 +144,6 @@ async def process_signature(
             print(f"Stopped observation for sold mint {trade.mint}")
 
     if entry_snapshot is not None:
-        account_candidates = transaction_account_candidates(transaction)
-        await market_data.start_tracking(
-            entry_snapshot.token_mint,
-            http_client,
-            account_candidates,
-        )
-
         async def collect_state(snapshot):
             return market_data.get_current_state(snapshot.token_mint)
 

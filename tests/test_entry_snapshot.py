@@ -70,3 +70,63 @@ def test_repository_is_idempotent_and_does_not_overwrite_snapshot(tmp_path):
 
     assert row["observed_at"] == first.observed_at.isoformat()
     assert row["sol_spent"] == "1.2"
+
+
+def make_sol_metric_buy() -> Trade:
+    return Trade(
+        signature="sol-metrics",
+        timestamp=1710000000,
+        wallet="wallet123",
+        side="buy",
+        mint="mint123",
+        sol_amount=0.098765431,
+        token_amount=2115987.286993,
+        token_decimals=6,
+    )
+
+
+def test_entry_snapshot_derives_entry_price_and_onchain_sol_metrics():
+    snapshot = EntrySnapshot.from_trade(
+        make_sol_metric_buy(),
+        observed_at=datetime(2024, 3, 9, 16, 0, 1, tzinfo=timezone.utc),
+        onchain_state={
+            "token_decimals": 6,
+            "market_cap_sol": Decimal("46.7948957976"),
+            "liquidity_sol": Decimal("77.622875424"),
+        },
+    )
+
+    assert snapshot.token_decimals == 6
+    assert snapshot.token_price_sol_at_entry == Decimal("0.098765431") / Decimal(
+        "2115987.286993"
+    )
+    assert snapshot.market_cap_sol_at_entry == Decimal("46.7948957976")
+    assert snapshot.liquidity_sol_at_entry == Decimal("77.622875424")
+
+
+def test_repository_persists_entry_sol_metrics(tmp_path):
+    repository = TradeRepository(str(tmp_path / "collector.db"))
+    snapshot = EntrySnapshot.from_trade(
+        make_sol_metric_buy(),
+        observed_at=datetime(2024, 3, 9, 16, 0, 1, tzinfo=timezone.utc),
+        onchain_state={
+            "token_decimals": 6,
+            "market_cap_sol": Decimal("46.7948957976"),
+            "liquidity_sol": Decimal("77.622875424"),
+        },
+    )
+
+    assert repository.save_entry_snapshot(snapshot) is True
+
+    with get_connection(str(tmp_path / "collector.db")) as connection:
+        row = connection.execute(
+            "SELECT token_decimals, token_price_sol_at_entry, "
+            "market_cap_sol_at_entry, liquidity_sol_at_entry "
+            "FROM entry_snapshots WHERE transaction_signature = ?",
+            ("sol-metrics",),
+        ).fetchone()
+
+    assert row["token_decimals"] == 6
+    assert Decimal(row["token_price_sol_at_entry"]) == snapshot.token_price_sol_at_entry
+    assert Decimal(row["market_cap_sol_at_entry"]) == snapshot.market_cap_sol_at_entry
+    assert Decimal(row["liquidity_sol_at_entry"]) == snapshot.liquidity_sol_at_entry

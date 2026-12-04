@@ -41,6 +41,7 @@ def test_observation_persists_each_checkpoint(tmp_path: Path):
     async def collect_state(_entry):
         return {
             "price": "1.25",
+            "market_cap_sol": "123.45",
             "liquidity": "20",
             "source": "test",
         }
@@ -58,14 +59,14 @@ def test_observation_persists_each_checkpoint(tmp_path: Path):
 
     with get_connection(str(tmp_path / "collector.db")) as connection:
         rows = connection.execute(
-            "SELECT elapsed_seconds, price, liquidity, source "
+            "SELECT elapsed_seconds, price, market_cap_sol, liquidity, source "
             "FROM observation_snapshots ORDER BY elapsed_seconds"
         ).fetchall()
     assert waits == [10, 10, 10]
     assert [tuple(row) for row in rows] == [
-        (10, "1.25", "20", "test"),
-        (20, "1.25", "20", "test"),
-        (30, "1.25", "20", "test"),
+        (10, "1.25", "123.45", "20", "test"),
+        (20, "1.25", "123.45", "20", "test"),
+        (30, "1.25", "123.45", "20", "test"),
     ]
 
 

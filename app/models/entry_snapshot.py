@@ -18,6 +18,10 @@ class EntrySnapshot:
     detection_latency_ms: float | None
     sol_spent: Decimal
     token_amount: Decimal
+    token_decimals: int | None = None
+    token_price_sol_at_entry: Decimal | None = None
+    market_cap_sol_at_entry: Decimal | None = None
+    liquidity_sol_at_entry: Decimal | None = None
     token_price_at_entry: Decimal | None = None
     market_cap_at_entry: Decimal | None = None
     liquidity_at_entry: Decimal | None = None
@@ -33,6 +37,7 @@ class EntrySnapshot:
         snapshot_created_at: datetime | None = None,
         slot: int | None = None,
         raw_reference: dict[str, Any] | None = None,
+        onchain_state: dict[str, Any] | None = None,
     ) -> "EntrySnapshot":
         if trade.side != "buy":
             raise ValueError("Entry snapshots can only be created from buy trades")
@@ -49,6 +54,17 @@ class EntrySnapshot:
                 (observed_at - transaction_time).total_seconds() * 1000, 2
             )
 
+        state = onchain_state or {}
+        token_decimals = trade.token_decimals
+        if token_decimals is None:
+            token_decimals = state.get("token_decimals")
+
+        token_price_sol_at_entry = None
+        if trade.token_amount > 0:
+            token_price_sol_at_entry = Decimal(
+                str(trade.sol_amount)
+            ) / Decimal(str(trade.token_amount))
+
         return cls(
             wallet_address=trade.wallet,
             token_mint=trade.mint,
@@ -60,6 +76,10 @@ class EntrySnapshot:
             detection_latency_ms=latency_ms,
             sol_spent=Decimal(str(trade.sol_amount)),
             token_amount=Decimal(str(trade.token_amount)),
+            token_decimals=token_decimals,
+            token_price_sol_at_entry=token_price_sol_at_entry,
+            market_cap_sol_at_entry=state.get("market_cap_sol"),
+            liquidity_sol_at_entry=state.get("liquidity_sol"),
             raw_reference=raw_reference,
         )
 
@@ -77,6 +97,22 @@ class EntrySnapshot:
             "detection_latency_ms": self.detection_latency_ms,
             "sol_spent": str(self.sol_spent),
             "token_amount": str(self.token_amount),
+            "token_decimals": self.token_decimals,
+            "token_price_sol_at_entry": (
+                str(self.token_price_sol_at_entry)
+                if self.token_price_sol_at_entry is not None
+                else None
+            ),
+            "market_cap_sol_at_entry": (
+                str(self.market_cap_sol_at_entry)
+                if self.market_cap_sol_at_entry is not None
+                else None
+            ),
+            "liquidity_sol_at_entry": (
+                str(self.liquidity_sol_at_entry)
+                if self.liquidity_sol_at_entry is not None
+                else None
+            ),
             "token_price_at_entry": (
                 str(self.token_price_at_entry)
                 if self.token_price_at_entry is not None

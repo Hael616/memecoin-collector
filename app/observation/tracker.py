@@ -96,6 +96,7 @@ async def observe_entry(
                     elapsed_seconds=elapsed_seconds,
                     price=state.get("price"),
                     market_cap=state.get("market_cap"),
+                    market_cap_sol=state.get("market_cap_sol"),
                     liquidity=state.get("liquidity"),
                     liquidity_unit=state.get("liquidity_unit"),
                     liquidity_sol=state.get("liquidity_sol"),

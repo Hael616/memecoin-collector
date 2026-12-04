@@ -12,6 +12,7 @@ def create_entry_snapshot(
     snapshot_created_at: datetime | None = None,
     slot: int | None = None,
     raw_reference: dict[str, Any] | None = None,
+    onchain_state: dict[str, Any] | None = None,
 ) -> EntrySnapshot:
     return EntrySnapshot.from_trade(
         trade,
@@ -19,4 +20,5 @@ def create_entry_snapshot(
         snapshot_created_at=snapshot_created_at,
         slot=slot,
         raw_reference=raw_reference,
+        onchain_state=onchain_state,
     )

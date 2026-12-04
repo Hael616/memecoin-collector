@@ -18,6 +18,25 @@ after the buy.
 
 Sells stop any active observation for the same mint.
 
+## Metrics and units
+
+SOL is the canonical unit. Token prices, market caps, and liquidity are derived
+entirely on-chain, so collection does not depend on any external market-data
+provider:
+
+- `price_sol` — SOL per UI token: `virtual_sol_reserves / virtual_token_reserves`
+  after applying SOL (9) and token (mint account) decimals.
+- `market_cap_sol` — `token_total_supply_ui * price_sol`.
+- `liquidity_sol` — `2 * virtual_sol_reserves` while the token is on the bonding
+  curve.
+- `token_price_sol_at_entry` — the wallet's actual fill:
+  `sol_spent / token_amount`.
+
+Mint decimals are read from the mint account and cached. USD values (`price`,
+`market_cap`, `liquidity`) are optional enrichment: when a SOL/USD rate is
+available they are derived from the SOL-denominated fields, otherwise they stay
+`null`. DexScreener and Bitquery are optional and never block collection.
+
 ## Requirements
 
 - Python 3.10+
@@ -115,7 +134,8 @@ Run the suite with the virtual environment:
 .venv/bin/python -m pytest -q
 ```
 
-Tests cover transaction parsing, entry snapshots, and observation scheduling.
+Tests cover transaction parsing, entry snapshots, on-chain curve decoding, and
+observation scheduling.
 
 ## Layout
 

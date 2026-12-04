@@ -25,7 +25,8 @@ class TradeRepository:
 					sol_amount REAL NOT NULL,
 					token_amount REAL NOT NULL,
 					program TEXT NOT NULL,
-					latency_json TEXT NOT NULL
+					latency_json TEXT NOT NULL,
+					token_decimals INTEGER
 				);
 				CREATE TABLE IF NOT EXISTS observations (
 					id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,6 +46,7 @@ class TradeRepository:
                     elapsed_seconds INTEGER NOT NULL,
                     price TEXT,
                     market_cap TEXT,
+                    market_cap_sol TEXT,
                     liquidity TEXT,
                     liquidity_unit TEXT,
                     liquidity_sol TEXT,
@@ -76,6 +78,10 @@ class TradeRepository:
                     detection_latency_ms REAL,
                     sol_spent TEXT NOT NULL,
                     token_amount TEXT NOT NULL,
+                    token_decimals INTEGER,
+                    token_price_sol_at_entry TEXT,
+                    market_cap_sol_at_entry TEXT,
+                    liquidity_sol_at_entry TEXT,
                     token_price_at_entry TEXT,
                     market_cap_at_entry TEXT,
                     liquidity_at_entry TEXT,
@@ -101,6 +107,7 @@ class TradeRepository:
                 ("liquidity_unit", "TEXT"),
                 ("liquidity_sol", "TEXT"),
                 ("price_sol", "TEXT"),
+                ("market_cap_sol", "TEXT"),
                 ("bonding_curve_complete", "INTEGER"),
                 ("virtual_sol_reserves", "INTEGER"),
                 ("virtual_token_reserves", "INTEGER"),
@@ -117,14 +124,37 @@ class TradeRepository:
                         f"ALTER TABLE observation_snapshots ADD COLUMN {column} {definition}"
                     )
 
+            trade_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(trades)")
+            }
+            if "token_decimals" not in trade_columns:
+                connection.execute(
+                    "ALTER TABLE trades ADD COLUMN token_decimals INTEGER"
+                )
+
+            entry_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(entry_snapshots)")
+            }
+            for column, definition in (
+                ("token_decimals", "INTEGER"),
+                ("token_price_sol_at_entry", "TEXT"),
+                ("market_cap_sol_at_entry", "TEXT"),
+                ("liquidity_sol_at_entry", "TEXT"),
+            ):
+                if column not in entry_columns:
+                    connection.execute(
+                        f"ALTER TABLE entry_snapshots ADD COLUMN {column} {definition}"
+                    )
+
     def save_trade(self, trade: Trade) -> None:
         with get_connection(self.database_path) as connection:
             connection.execute(
                 """
 				INSERT OR REPLACE INTO trades
 				(signature, timestamp, timestamp_human, wallet, side, mint,
-				 sol_amount, token_amount, program, latency_json)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 sol_amount, token_amount, program, latency_json, token_decimals)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				""",
                 (
                     trade.signature,
@@ -137,6 +167,7 @@ class TradeRepository:
                     trade.token_amount,
                     trade.program,
                     json.dumps(trade.latency_ms),
+                    trade.token_decimals,
                 ),
             )
 
@@ -239,13 +270,13 @@ class TradeRepository:
                 """
                 INSERT INTO observation_snapshots (
                     entry_snapshot_id, wallet_address, token_mint, observed_at, target_at,
-                    elapsed_seconds, price, market_cap, liquidity,
+                    elapsed_seconds, price, market_cap, market_cap_sol, liquidity,
                     liquidity_unit, liquidity_sol, price_sol, bonding_curve_complete,
                     virtual_sol_reserves, virtual_token_reserves, source,
                     buy_volume, sell_volume, total_volume, net_flow,
                     buy_count, sell_count,
                     raw_reference_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(entry_snapshot_id, elapsed_seconds) DO NOTHING
                 """,
                 (
@@ -259,6 +290,11 @@ class TradeRepository:
                     (
                         str(snapshot.market_cap)
                         if snapshot.market_cap is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.market_cap_sol)
+                        if snapshot.market_cap_sol is not None
                         else None
                     ),
                     (
@@ -309,9 +345,11 @@ class TradeRepository:
                     transaction_signature, wallet_address, token_mint, slot,
                     transaction_time, observed_at, snapshot_created_at,
                     detection_latency_ms, sol_spent, token_amount,
+                    token_decimals, token_price_sol_at_entry,
+                    market_cap_sol_at_entry, liquidity_sol_at_entry,
                     token_price_at_entry, market_cap_at_entry,
                     liquidity_at_entry, source, raw_reference_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(transaction_signature) DO NOTHING
                 """,
                 (
@@ -329,6 +367,22 @@ class TradeRepository:
                     snapshot.detection_latency_ms,
                     str(snapshot.sol_spent),
                     str(snapshot.token_amount),
+                    snapshot.token_decimals,
+                    (
+                        str(snapshot.token_price_sol_at_entry)
+                        if snapshot.token_price_sol_at_entry is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.market_cap_sol_at_entry)
+                        if snapshot.market_cap_sol_at_entry is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.liquidity_sol_at_entry)
+                        if snapshot.liquidity_sol_at_entry is not None
+                        else None
+                    ),
                     (
                         str(snapshot.token_price_at_entry)
                         if snapshot.token_price_at_entry is not None
