@@ -110,6 +110,10 @@ async def process_signature(
     }
     trade = Trade.from_summary(summary, latency_ms=latency_ms)
     repository.save_trade(trade)
+    print(
+        f"[TRADE] {trade.side} mint={trade.mint} sol={trade.sol_amount} "
+        f"tokens={trade.token_amount} sig={trade.signature}"
+    )
     entry_snapshot = None
     if trade.side == "buy":
         observed_at = datetime.now(timezone.utc)
@@ -132,6 +136,12 @@ async def process_signature(
                 onchain_state=entry_state,
             )
             repository.save_entry_snapshot(entry_snapshot)
+            print(
+                f"[ENTRY] mint={trade.mint} "
+                f"token_price_sol={entry_snapshot.token_price_sol_at_entry} "
+                f"market_cap_sol={entry_snapshot.market_cap_sol_at_entry} "
+                f"liquidity_sol={entry_snapshot.liquidity_sol_at_entry}"
+            )
         except Exception:
             await market_data.stop_tracking(trade.mint)
             raise
