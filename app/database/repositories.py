@@ -1,0 +1,355 @@
+import json
+from datetime import datetime, timezone
+
+from app.database.connection import get_connection
+from app.models.entry_snapshot import EntrySnapshot
+from app.models.observation import ObservationSnapshot
+from app.models.trade import Trade
+
+
+class TradeRepository:
+    def __init__(self, database_path: str):
+        self.database_path = database_path
+        self._create_tables()
+
+    def _create_tables(self) -> None:
+        with get_connection(self.database_path) as connection:
+            connection.executescript("""
+				CREATE TABLE IF NOT EXISTS trades (
+					signature TEXT PRIMARY KEY,
+					timestamp INTEGER,
+					timestamp_human TEXT,
+					wallet TEXT NOT NULL,
+					side TEXT NOT NULL,
+					mint TEXT NOT NULL,
+					sol_amount REAL NOT NULL,
+					token_amount REAL NOT NULL,
+					program TEXT NOT NULL,
+					latency_json TEXT NOT NULL
+				);
+				CREATE TABLE IF NOT EXISTS observations (
+					id INTEGER PRIMARY KEY AUTOINCREMENT,
+					signature TEXT NOT NULL UNIQUE,
+					started_at TEXT NOT NULL,
+					ends_at TEXT NOT NULL,
+					status TEXT NOT NULL,
+					FOREIGN KEY(signature) REFERENCES trades(signature)
+				);
+                CREATE TABLE IF NOT EXISTS observation_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entry_snapshot_id TEXT NOT NULL,
+                    wallet_address TEXT NOT NULL,
+                    token_mint TEXT NOT NULL,
+                    observed_at TEXT NOT NULL,
+                    target_at TEXT,
+                    elapsed_seconds INTEGER NOT NULL,
+                    price TEXT,
+                    market_cap TEXT,
+                    liquidity TEXT,
+                    liquidity_unit TEXT,
+                    liquidity_sol TEXT,
+                    price_sol TEXT,
+                    volume TEXT,
+                    buy_volume TEXT,
+                    sell_volume TEXT,
+                    total_volume TEXT,
+                    net_flow TEXT,
+                    buy_count INTEGER,
+                    sell_count INTEGER,
+                    bonding_curve_complete INTEGER,
+                    virtual_sol_reserves INTEGER,
+                    virtual_token_reserves INTEGER,
+                    source TEXT NOT NULL DEFAULT 'unknown',
+                    raw_reference_json TEXT,
+                    UNIQUE(entry_snapshot_id, elapsed_seconds),
+                    FOREIGN KEY(entry_snapshot_id)
+                        REFERENCES entry_snapshots(transaction_signature)
+                );
+                CREATE TABLE IF NOT EXISTS entry_snapshots (
+                    transaction_signature TEXT PRIMARY KEY,
+                    wallet_address TEXT NOT NULL,
+                    token_mint TEXT NOT NULL,
+                    slot INTEGER,
+                    transaction_time TEXT,
+                    observed_at TEXT NOT NULL,
+                    snapshot_created_at TEXT NOT NULL,
+                    detection_latency_ms REAL,
+                    sol_spent TEXT NOT NULL,
+                    token_amount TEXT NOT NULL,
+                    token_price_at_entry TEXT,
+                    market_cap_at_entry TEXT,
+                    liquidity_at_entry TEXT,
+                    source TEXT NOT NULL,
+                    raw_reference_json TEXT
+                );
+				""")
+            columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(observation_snapshots)"
+                )
+            }
+            if "volume" not in columns:
+                connection.execute(
+                    "ALTER TABLE observation_snapshots ADD COLUMN volume TEXT"
+                )
+            if "source" not in columns:
+                connection.execute(
+                    "ALTER TABLE observation_snapshots ADD COLUMN source TEXT NOT NULL DEFAULT 'unknown'"
+                )
+            for column, definition in (
+                ("liquidity_unit", "TEXT"),
+                ("liquidity_sol", "TEXT"),
+                ("price_sol", "TEXT"),
+                ("bonding_curve_complete", "INTEGER"),
+                ("virtual_sol_reserves", "INTEGER"),
+                ("virtual_token_reserves", "INTEGER"),
+                ("target_at", "TEXT"),
+                ("buy_volume", "TEXT"),
+                ("sell_volume", "TEXT"),
+                ("total_volume", "TEXT"),
+                ("net_flow", "TEXT"),
+                ("buy_count", "INTEGER"),
+                ("sell_count", "INTEGER"),
+            ):
+                if column not in columns:
+                    connection.execute(
+                        f"ALTER TABLE observation_snapshots ADD COLUMN {column} {definition}"
+                    )
+
+    def save_trade(self, trade: Trade) -> None:
+        with get_connection(self.database_path) as connection:
+            connection.execute(
+                """
+				INSERT OR REPLACE INTO trades
+				(signature, timestamp, timestamp_human, wallet, side, mint,
+				 sol_amount, token_amount, program, latency_json)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				""",
+                (
+                    trade.signature,
+                    trade.timestamp,
+                    trade.timestamp_human,
+                    trade.wallet,
+                    trade.side,
+                    trade.mint,
+                    trade.sol_amount,
+                    trade.token_amount,
+                    trade.program,
+                    json.dumps(trade.latency_ms),
+                ),
+            )
+
+    def has_trade(self, signature: str) -> bool:
+        with get_connection(self.database_path) as connection:
+            return (
+                connection.execute(
+                    "SELECT 1 FROM trades WHERE signature = ? LIMIT 1",
+                    (signature,),
+                ).fetchone()
+                is not None
+            )
+
+    def start_observation(self, trade: Trade, duration_seconds: int) -> None:
+        started = datetime.now(timezone.utc)
+        ends = started.timestamp() + duration_seconds
+        ends_at = datetime.fromtimestamp(ends, tz=timezone.utc)
+        with get_connection(self.database_path) as connection:
+            connection.execute(
+                """
+				INSERT OR REPLACE INTO observations
+				(signature, started_at, ends_at, status)
+				VALUES (?, ?, ?, ?)
+				""",
+                (
+                    trade.signature,
+                    started.isoformat(),
+                    ends_at.isoformat(),
+                    "observing",
+                ),
+            )
+
+    def finish_observation(self, signature: str) -> None:
+        """Mark an observation as complete."""
+        with get_connection(self.database_path) as connection:
+            connection.execute(
+                "UPDATE observations SET status = ? WHERE signature = ?",
+                ("complete", signature),
+            )
+
+    def get_activity_in_window(
+        self,
+        mint: str,
+        wallet: str,
+        start_time: float,
+        end_time: float,
+    ) -> dict[str, int | float]:
+        """Aggregate buy/sell activity for a mint in a time window.
+        
+        Returns: buy_volume, sell_volume, total_volume, net_flow, buy_count, sell_count
+        All volumes in SOL. Volumes are 0 if no trades; counts are 0 if no trades.
+        Window is inclusive on both ends: [start_time, end_time]
+        """
+        from decimal import Decimal
+        
+        with get_connection(self.database_path) as connection:
+            rows = connection.execute(
+                """
+                SELECT side, sol_amount FROM trades
+                WHERE mint = ? AND wallet = ? AND timestamp >= ? AND timestamp <= ?
+                """,
+                (mint, wallet, int(start_time), int(end_time)),
+            ).fetchall()
+        
+        buy_volume = Decimal(0)
+        sell_volume = Decimal(0)
+        buy_count = 0
+        sell_count = 0
+        
+        for side, sol_amount in rows:
+            amount = Decimal(str(sol_amount))
+            if side == "buy":
+                buy_volume += amount
+                buy_count += 1
+            elif side == "sell":
+                sell_volume += amount
+                sell_count += 1
+        
+        total_volume = buy_volume + sell_volume
+        net_flow = buy_volume - sell_volume
+        
+        return {
+            "buy_volume": buy_volume if buy_volume > 0 else None,
+            "sell_volume": sell_volume if sell_volume > 0 else None,
+            "total_volume": total_volume if total_volume > 0 else None,
+            "net_flow": net_flow if net_flow != 0 else None,
+            "buy_count": buy_count if buy_count > 0 else None,
+            "sell_count": sell_count if sell_count > 0 else None,
+        }
+
+    def save_observation_snapshot(self, snapshot: ObservationSnapshot) -> bool:
+        """Append one checkpoint without replacing an existing observation.
+        
+        Each checkpoint is persisted as an independent historical record.
+        Target time and actual capture time are stored separately for scheduling accuracy.
+        Activity metrics (volumes/counts) must be derived from observed trades.
+        """
+        with get_connection(self.database_path) as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO observation_snapshots (
+                    entry_snapshot_id, wallet_address, token_mint, observed_at, target_at,
+                    elapsed_seconds, price, market_cap, liquidity,
+                    liquidity_unit, liquidity_sol, price_sol, bonding_curve_complete,
+                    virtual_sol_reserves, virtual_token_reserves, source,
+                    buy_volume, sell_volume, total_volume, net_flow,
+                    buy_count, sell_count,
+                    raw_reference_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(entry_snapshot_id, elapsed_seconds) DO NOTHING
+                """,
+                (
+                    snapshot.entry_snapshot_id,
+                    snapshot.wallet_address,
+                    snapshot.token_mint,
+                    snapshot.observed_at.isoformat(),
+                    snapshot.target_at.isoformat() if snapshot.target_at is not None else None,
+                    snapshot.elapsed_seconds,
+                    str(snapshot.price) if snapshot.price is not None else None,
+                    (
+                        str(snapshot.market_cap)
+                        if snapshot.market_cap is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.liquidity)
+                        if snapshot.liquidity is not None
+                        else None
+                    ),
+                    (
+                        snapshot.liquidity_unit
+                        if snapshot.liquidity_unit is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.liquidity_sol)
+                        if snapshot.liquidity_sol is not None
+                        else None
+                    ),
+                    str(snapshot.price_sol) if snapshot.price_sol is not None else None,
+                    (
+                        int(snapshot.bonding_curve_complete)
+                        if snapshot.bonding_curve_complete is not None
+                        else None
+                    ),
+                    snapshot.virtual_sol_reserves,
+                    snapshot.virtual_token_reserves,
+                    snapshot.source,
+                    str(snapshot.buy_volume) if snapshot.buy_volume is not None else None,
+                    str(snapshot.sell_volume) if snapshot.sell_volume is not None else None,
+                    str(snapshot.total_volume) if snapshot.total_volume is not None else None,
+                    str(snapshot.net_flow) if snapshot.net_flow is not None else None,
+                    snapshot.buy_count,
+                    snapshot.sell_count,
+                    (
+                        json.dumps(snapshot.raw_reference)
+                        if snapshot.raw_reference is not None
+                        else None
+                    ),
+                ),
+            )
+            return cursor.rowcount == 1
+
+    def save_entry_snapshot(self, snapshot: EntrySnapshot) -> bool:
+        """Persist an entry once without overwriting its historical facts."""
+        with get_connection(self.database_path) as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO entry_snapshots (
+                    transaction_signature, wallet_address, token_mint, slot,
+                    transaction_time, observed_at, snapshot_created_at,
+                    detection_latency_ms, sol_spent, token_amount,
+                    token_price_at_entry, market_cap_at_entry,
+                    liquidity_at_entry, source, raw_reference_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(transaction_signature) DO NOTHING
+                """,
+                (
+                    snapshot.transaction_signature,
+                    snapshot.wallet_address,
+                    snapshot.token_mint,
+                    snapshot.slot,
+                    (
+                        snapshot.transaction_time.isoformat()
+                        if snapshot.transaction_time
+                        else None
+                    ),
+                    snapshot.observed_at.isoformat(),
+                    snapshot.snapshot_created_at.isoformat(),
+                    snapshot.detection_latency_ms,
+                    str(snapshot.sol_spent),
+                    str(snapshot.token_amount),
+                    (
+                        str(snapshot.token_price_at_entry)
+                        if snapshot.token_price_at_entry is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.market_cap_at_entry)
+                        if snapshot.market_cap_at_entry is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.liquidity_at_entry)
+                        if snapshot.liquidity_at_entry is not None
+                        else None
+                    ),
+                    snapshot.source,
+                    (
+                        json.dumps(snapshot.raw_reference)
+                        if snapshot.raw_reference is not None
+                        else None
+                    ),
+                ),
+            )
+            return cursor.rowcount == 1

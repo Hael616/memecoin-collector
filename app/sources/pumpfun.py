@@ -1,0 +1,349 @@
+import asyncio
+import json
+import time
+from datetime import datetime, timezone
+
+import httpx
+import websockets
+
+from app.config import (
+    DATABASE_PATH,
+    FAILED_SIGNATURE_RETRY_SECONDS,
+    SIGNATURE_BACKFILL_LIMIT,
+    SIGNATURE_BACKFILL_SECONDS,
+    SOLANA_WSS_URL,
+    WALLET_ADDRESS,
+)
+from app.database.repositories import TradeRepository
+from app.detection.sol_parser import get_trade_summary
+from app.models.trade import Trade
+from app.observation.tracker import observe_entry
+from app.sources.market_data import MarketDataLayer
+from app.sources.solana import get_recent_signatures, get_transaction_with_retries
+from app.snapshots.entry_snapshot import create_entry_snapshot
+
+
+def format_timestamp(timestamp: int | None) -> str:
+    if timestamp is None:
+        return "unknown"
+
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).strftime(
+        "%Y-%m-%d %H:%M:%S UTC"
+    )
+
+
+def transaction_account_candidates(transaction: dict) -> list[str]:
+    message = transaction.get("message") or transaction.get("transaction", {}).get(
+        "message", {}
+    )
+    candidates = []
+    for account in message.get("accountKeys") or []:
+        address = account.get("pubkey") if isinstance(account, dict) else account
+        if address:
+            candidates.append(address)
+    return candidates
+
+
+def contains_trade_log(logs: list[str] | None) -> bool:
+    trade_instructions = (
+        "Instruction: Buy",
+        "Instruction: BuyV2",
+        "Instruction: BuyExactQuoteIn",
+        "Instruction: BuyExactQuoteInV2",
+        "Instruction: Sell",
+        "Instruction: SellV2",
+        "Instruction: SellExactQuoteIn",
+    )
+    return any(
+        any(instruction in log for instruction in trade_instructions)
+        for log in logs or []
+    )
+
+
+async def process_signature(
+    signature: str,
+    received_wall_time: float,
+    received_monotonic: float,
+    *,
+    http_client: httpx.AsyncClient,
+    repository: TradeRepository,
+    market_data: MarketDataLayer,
+    observation_tasks: set[asyncio.Task],
+    active_observations: dict[str, asyncio.Task],
+    rpc_slots: asyncio.Semaphore,
+) -> bool:
+    async with rpc_slots:
+        transaction, attempts = await get_transaction_with_retries(
+            signature, http_client
+        )
+    if transaction is None:
+        print(
+            f"Unable to fetch transaction {signature} after {attempts} attempts; "
+            "it will not be classified"
+        )
+        return False
+
+    rpc_finished = time.monotonic()
+    summary = get_trade_summary(
+        transaction,
+        WALLET_ADDRESS,
+        signature=signature,
+    )
+    parser_finished = time.monotonic()
+    if summary is None or not summary.get("mint"):
+        if summary is not None and not summary.get("mint"):
+            print(f"Skipping trade {signature}: parser returned no token mint")
+        return True
+
+    block_time = transaction.get("blockTime")
+    latency_ms = {
+        "block_to_wss_ms": (
+            round((received_wall_time - block_time) * 1000, 2)
+            if block_time is not None
+            else None
+        ),
+        "wss_to_rpc_ms": round((rpc_finished - received_monotonic) * 1000, 2),
+        "rpc_to_parser_ms": round((parser_finished - rpc_finished) * 1000, 2),
+        "rpc_attempts": attempts,
+    }
+    trade = Trade.from_summary(summary, latency_ms=latency_ms)
+    repository.save_trade(trade)
+    entry_snapshot = None
+    if trade.side == "buy":
+        observed_at = datetime.now(timezone.utc)
+        entry_snapshot = create_entry_snapshot(
+            trade,
+            observed_at=observed_at,
+            slot=transaction.get("slot"),
+            raw_reference={"signature": trade.signature},
+        )
+        repository.save_entry_snapshot(entry_snapshot)
+
+    if trade.side == "sell":
+        active_task = active_observations.pop(trade.mint, None)
+        if active_task is not None:
+            active_task.cancel()
+            await market_data.stop_tracking(trade.mint)
+            print(f"Stopped observation for sold mint {trade.mint}")
+
+    if entry_snapshot is not None:
+        account_candidates = transaction_account_candidates(transaction)
+        await market_data.start_tracking(
+            entry_snapshot.token_mint,
+            http_client,
+            account_candidates,
+        )
+
+        async def collect_state(snapshot):
+            return market_data.get_current_state(snapshot.token_mint)
+
+        task = asyncio.create_task(
+            observe_entry(entry_snapshot, repository, collect_state)
+        )
+        observation_tasks.add(task)
+        active_observations[entry_snapshot.token_mint] = task
+        task.add_done_callback(observation_tasks.discard)
+        task.add_done_callback(
+            lambda _completed, mint=entry_snapshot.token_mint: active_observations.pop(
+                mint, None
+            )
+        )
+        task.add_done_callback(
+            lambda _completed, mint=entry_snapshot.token_mint: asyncio.create_task(
+                market_data.stop_tracking(mint)
+            )
+        )
+    return True
+
+
+def release_signature(
+    task: asyncio.Task,
+    signature: str,
+    scheduled_signatures: set[str],
+    failed_signatures: dict[str, float],
+) -> None:
+    scheduled_signatures.discard(signature)
+    try:
+        resolved = task.result()
+    except asyncio.CancelledError:
+        resolved = False
+    except Exception as error:
+        print(f"Transaction task failed for {signature}: {error}")
+        resolved = False
+    if not resolved:
+        failed_signatures[signature] = (
+            time.monotonic() + FAILED_SIGNATURE_RETRY_SECONDS
+        )
+
+
+async def backfill_signatures(
+    *,
+    http_client: httpx.AsyncClient,
+    repository: TradeRepository,
+    market_data: MarketDataLayer,
+    observation_tasks: set[asyncio.Task],
+    transaction_tasks: set[asyncio.Task],
+    active_observations: dict[str, asyncio.Task],
+    rpc_slots: asyncio.Semaphore,
+    scheduled_signatures: set[str],
+    failed_signatures: dict[str, float],
+) -> None:
+    while True:
+        for item in await get_recent_signatures(
+            WALLET_ADDRESS, http_client, limit=SIGNATURE_BACKFILL_LIMIT
+        ):
+            signature = item.get("signature")
+            if (
+                not signature
+                or signature in scheduled_signatures
+                or repository.has_trade(signature)
+                or failed_signatures.get(signature, 0) > time.monotonic()
+            ):
+                continue
+            scheduled_signatures.add(signature)
+            task = asyncio.create_task(
+                process_signature(
+                    signature,
+                    time.time(),
+                    time.monotonic(),
+                    http_client=http_client,
+                    repository=repository,
+                    market_data=market_data,
+                    observation_tasks=observation_tasks,
+                    active_observations=active_observations,
+                    rpc_slots=rpc_slots,
+                )
+            )
+            transaction_tasks.add(task)
+            task.add_done_callback(transaction_tasks.discard)
+            task.add_done_callback(
+                lambda completed, value=signature: release_signature(
+                    completed, value, scheduled_signatures, failed_signatures
+                )
+            )
+        await asyncio.sleep(SIGNATURE_BACKFILL_SECONDS)
+
+
+async def monitor_wallet():
+    if not WALLET_ADDRESS:
+        raise ValueError("WALLET_ADDRESS is not configured")
+
+    repository = TradeRepository(DATABASE_PATH)
+    market_data = MarketDataLayer()
+    observation_tasks = set()
+    active_observations: dict[str, asyncio.Task] = {}
+    startup_signatures: set[str] | None = None
+
+    for connection_attempt in range(3):
+        try:
+            async with (
+                httpx.AsyncClient(timeout=10.0) as http_client,
+                websockets.connect(SOLANA_WSS_URL, open_timeout=10) as websocket,
+            ):
+                subscription = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "logsSubscribe",
+                    "params": [
+                        {"mentions": [WALLET_ADDRESS]},
+                        {"commitment": "confirmed"},
+                    ],
+                }
+
+                await websocket.send(json.dumps(subscription))
+                response = await websocket.recv()
+
+                print("Subscription response:")
+                print(response)
+                print(f"Watching wallet: {WALLET_ADDRESS}")
+                rpc_slots = asyncio.Semaphore(4)
+                transaction_tasks: set[asyncio.Task] = set()
+                scheduled_signatures: set[str] = set()
+                failed_signatures: dict[str, float] = {}
+                if startup_signatures is None:
+                    startup_signatures = {
+                        item.get("signature")
+                        for item in await get_recent_signatures(
+                            WALLET_ADDRESS,
+                            http_client,
+                            limit=SIGNATURE_BACKFILL_LIMIT,
+                        )
+                        if item.get("signature")
+                    }
+                scheduled_signatures.update(startup_signatures)
+                backfill_task = None
+                if SIGNATURE_BACKFILL_SECONDS > 0:
+                    backfill_task = asyncio.create_task(
+                        backfill_signatures(
+                            http_client=http_client,
+                            repository=repository,
+                            market_data=market_data,
+                            observation_tasks=observation_tasks,
+                            transaction_tasks=transaction_tasks,
+                            active_observations=active_observations,
+                            rpc_slots=rpc_slots,
+                            scheduled_signatures=scheduled_signatures,
+                            failed_signatures=failed_signatures,
+                        )
+                    )
+
+                try:
+                    while True:
+                        message = await websocket.recv()
+                        data = json.loads(message)
+
+                        if "params" not in data:
+                            continue
+
+                        result = data["params"].get("result")
+                        if not result:
+                            continue
+
+                        value = result.get("value") or {}
+                        if value.get("err") is not None:
+                            continue
+
+                        if not contains_trade_log(value.get("logs")):
+                            continue
+
+                        signature = value.get("signature")
+                        if not signature or signature in scheduled_signatures:
+                            continue
+                        scheduled_signatures.add(signature)
+
+                        task = asyncio.create_task(
+                            process_signature(
+                                signature,
+                                time.time(),
+                                time.monotonic(),
+                                http_client=http_client,
+                                repository=repository,
+                                market_data=market_data,
+                                observation_tasks=observation_tasks,
+                                active_observations=active_observations,
+                                rpc_slots=rpc_slots,
+                            )
+                        )
+                        transaction_tasks.add(task)
+                        task.add_done_callback(
+                            lambda completed, value=signature: release_signature(
+                                completed,
+                                value,
+                                scheduled_signatures,
+                                failed_signatures,
+                            )
+                        )
+                        task.add_done_callback(transaction_tasks.discard)
+                finally:
+                    if backfill_task is not None:
+                        backfill_task.cancel()
+                        await asyncio.gather(backfill_task, return_exceptions=True)
+        except TimeoutError:
+            print(
+                f"WebSocket connection attempt {connection_attempt + 1}/3 timed out; retrying..."
+            )
+            if connection_attempt == 2:
+                raise
+            await asyncio.sleep(2)

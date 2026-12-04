@@ -1,0 +1,141 @@
+# Solana memecoin collector
+
+A Python service that watches a single Solana wallet for Pump.fun and Pump AMM
+trades, stores each trade and buy entry, and records how the token behaves
+after the buy.
+
+## What it does
+
+1. Subscribes to Solana `logsSubscribe` for the configured wallet over WebSocket.
+2. Filters Pump.fun / Pump AMM buy and sell instructions and fetches the full
+   transaction over RPC.
+3. Parses the trade into a normalized `Trade` (mint, side, SOL amount, token
+   amount, latency).
+4. Creates an immutable entry snapshot for every buy.
+5. Observes the token at fixed checkpoints after a buy, recording price, market
+   cap, liquidity, bonding-curve state, and cumulative trade activity.
+6. Persists trades, entry snapshots, and observation checkpoints in SQLite.
+
+Sells stop any active observation for the same mint.
+
+## Requirements
+
+- Python 3.10+
+- A Solana RPC/WSS endpoint
+- The public address of the wallet to monitor
+
+Optional: a Bitquery API key for supplementary market data. DexScreener is used
+without a key.
+
+## Setup
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+Edit `.env` and set at least `WALLET_ADDRESS`. Do not commit `.env`.
+
+Install test dependencies when working on the code:
+
+```bash
+pip install -r requirements-dev.txt
+```
+
+## Configuration
+
+All settings are read from the environment through `app/config.py`
+(`python-dotenv` loads `.env` automatically).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `WALLET_ADDRESS` | none (required) | Wallet to monitor |
+| `SOLANA_RPC_URL` | `https://api.mainnet.solana.com` | HTTP RPC endpoint |
+| `SOLANA_WSS_URL` | `wss://api.mainnet.solana.com` | WebSocket RPC endpoint |
+| `DATABASE_PATH` | `data/memecoin_collector.db` | SQLite database path |
+| `OBSERVATION_SECONDS` | `180` | Total post-entry observation window |
+| `OBSERVATION_INTERVAL_SECONDS` | `10` | Spacing between checkpoints |
+| `SIGNATURE_BACKFILL_SECONDS` | `0` | Signature polling interval; `0` disables it |
+| `SIGNATURE_BACKFILL_LIMIT` | `50` | Signatures fetched per backfill poll |
+| `RPC_RATE_LIMIT_COOLDOWN_SECONDS` | `30` | Cooldown after an RPC rate-limit response |
+| `FAILED_SIGNATURE_RETRY_SECONDS` | `300` | Delay before retrying a failed transaction fetch |
+| `ONCHAIN_STATE_REFRESH_SECONDS` | `10` | On-chain state refresh interval |
+| `SUPPLEMENTARY_STATE_REFRESH_SECONDS` | `30` | DexScreener/Bitquery refresh interval |
+| `SUPPLEMENTARY_MISSING_RETRY_SECONDS` | `5` | Retry interval when supplementary fields are missing |
+| `BITQUERY_GRAPHQL_URL` | `https://streaming.bitquery.io/graphql` | Bitquery endpoint |
+| `BITQUERY_API_KEY` | none | Optional Bitquery API key |
+
+Checkpoints default to 10, 20, ..., 180 seconds after the entry transaction
+time. The list is derived from `OBSERVATION_SECONDS` and
+`OBSERVATION_INTERVAL_SECONDS`.
+
+## Run
+
+Start the collector:
+
+```bash
+python -m app.main
+```
+
+It connects to the WebSocket endpoint, prints the subscription response, then
+processes trade events until stopped with `Ctrl+C`.
+
+## Database
+
+The collector writes to `DATABASE_PATH` (default
+`data/memecoin_collector.db`). Tables:
+
+- `trades` — every parsed Pump.fun buy/sell
+- `entry_snapshots` — one immutable snapshot per buy
+- `observations` — observation window state per entry
+- `observation_snapshots` — token state and trade activity at each checkpoint
+
+Inspect new checkpoints live:
+
+```bash
+python -m app.database.watch --interval 1
+```
+
+Clear all rows while keeping the schema:
+
+```bash
+python -m app.database.reset        # asks for confirmation
+python -m app.database.reset --yes  # skip the prompt
+```
+
+The `data/` directory and SQLite files are gitignored.
+
+## Tests
+
+Run the suite with the virtual environment:
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+Tests cover transaction parsing, entry snapshots, and observation scheduling.
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `app/main.py` | Entry point; starts the wallet monitor |
+| `app/config.py` | Environment-driven settings and program IDs |
+| `app/sources/` | Solana RPC/WebSocket, Pump.fun, and market-data providers |
+| `app/detection/` | Pump.fun instruction/log parsing and trade classification |
+| `app/observation/` | Post-entry checkpoint scheduling and capture |
+| `app/snapshots/` | Entry snapshot construction |
+| `app/database/` | SQLite connection, repositories, reset, and watch tools |
+| `app/models/` | Dataclasses for trades, tokens, wallets, and snapshots |
+| `app/analytics/` | Reserved for wallet and outcome analytics (not implemented yet) |
+| `tests/` | Parser, snapshot, and observation tests |
+
+## Current limitations
+
+- Watches one wallet at a time.
+- Supports Pump.fun and Pump AMM trades only.
+- Analytics/reporting is not implemented yet; `app/analytics/wallet_stats.py` is
+  a placeholder.
+- Logging uses `print`; there is no structured logging or metrics yet.

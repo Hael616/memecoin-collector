@@ -1,0 +1,152 @@
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime, timezone
+from typing import Any
+
+from app.config import OBSERVATION_INTERVALS, OBSERVATION_SECONDS
+from app.database.repositories import TradeRepository
+from app.models.entry_snapshot import EntrySnapshot
+from app.models.observation import ObservationSnapshot
+from app.models.trade import Trade
+
+StateCollector = Callable[[EntrySnapshot], Awaitable[dict[str, Any]]]
+
+
+async def observe_entry(
+    entry_snapshot: EntrySnapshot,
+    repository: TradeRepository,
+    state_collector: StateCollector,
+    *,
+    intervals: Sequence[int] = OBSERVATION_INTERVALS,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+) -> None:
+    """Capture immutable token-state checkpoints using target-time scheduling.
+    
+    Calculates each checkpoint time as entry_time + interval to prevent scheduling drift.
+    Records both target and actual capture times for scheduling accuracy analysis.
+    Aggregates observed trade activity (volumes and counts) from raw events.
+    """
+    repository.start_observation(
+        Trade(
+            signature=entry_snapshot.transaction_signature,
+            timestamp=None,
+            wallet=entry_snapshot.wallet_address,
+            side="buy",
+            mint=entry_snapshot.token_mint,
+            sol_amount=float(entry_snapshot.sol_spent),
+            token_amount=float(entry_snapshot.token_amount),
+        ),
+        intervals[-1] if intervals else 0,
+    )
+    
+    # Entry is the T+0 reference point
+    # Use transaction_time (blockTime) as the anchor, not observed_at
+    # This ensures activity windows include the entry trade itself
+    if entry_snapshot.transaction_time is None:
+        print(f"[OBSERVATION] Cannot start observation: entry_snapshot.transaction_time is None")
+        return
+    
+    entry_time = entry_snapshot.transaction_time
+    entry_timestamp = entry_time.timestamp()
+    
+    try:
+        for i, elapsed_seconds in enumerate(intervals):
+            # Calculate target time relative to entry
+            target_timestamp = entry_timestamp + elapsed_seconds
+            target_time = datetime.fromtimestamp(target_timestamp, tz=timezone.utc)
+            
+            # Sleep until target time
+            now = clock()
+            sleep_duration = (target_time - now).total_seconds()
+            if sleep_duration > 0:
+                await sleep(sleep_duration)
+            
+            # Capture state at actual time
+            actual_time = clock()
+            try:
+                state = await state_collector(entry_snapshot)
+            except Exception as error:
+                state = {
+                    "source": "error",
+                    "raw_reference": {
+                        "error": type(error).__name__,
+                        "message": str(error)[:500],
+                    },
+                }
+            
+            # Aggregate trade activity for this observation window
+            # Cumulative: show all activity from entry to current checkpoint
+            # This is more intuitive for understanding "what happened by this point"
+            activity = repository.get_activity_in_window(
+                mint=entry_snapshot.token_mint,
+                wallet=entry_snapshot.wallet_address,
+                start_time=entry_timestamp,
+                end_time=entry_timestamp + elapsed_seconds,
+            )
+            
+            sources = state.get("sources") or {}
+            saved = repository.save_observation_snapshot(
+                ObservationSnapshot(
+                    entry_snapshot_id=entry_snapshot.transaction_signature,
+                    wallet_address=entry_snapshot.wallet_address,
+                    token_mint=entry_snapshot.token_mint,
+                    observed_at=actual_time,
+                    target_at=target_time,
+                    elapsed_seconds=elapsed_seconds,
+                    price=state.get("price"),
+                    market_cap=state.get("market_cap"),
+                    liquidity=state.get("liquidity"),
+                    liquidity_unit=state.get("liquidity_unit"),
+                    liquidity_sol=state.get("liquidity_sol"),
+                    price_sol=state.get("price_sol"),
+                    bonding_curve_complete=state.get("bonding_curve_complete"),
+                    virtual_sol_reserves=state.get("virtual_sol_reserves"),
+                    virtual_token_reserves=state.get("virtual_token_reserves"),
+                    buy_volume=activity.get("buy_volume"),
+                    sell_volume=activity.get("sell_volume"),
+                    total_volume=activity.get("total_volume"),
+                    net_flow=activity.get("net_flow"),
+                    buy_count=activity.get("buy_count"),
+                    sell_count=activity.get("sell_count"),
+                    source=state.get("source", "unknown"),
+                    raw_reference={
+                        **(state.get("raw_reference") or {}),
+                        "fields": sources,
+                    },
+                )
+            )
+            if saved:
+                print(
+                    "[OBSERVATION] "
+                    f"mint={entry_snapshot.token_mint} "
+                    f"elapsed={elapsed_seconds}s "
+                    f"target={target_time.isoformat()} "
+                    f"actual={actual_time.isoformat()} "
+                    f"source={state.get('source', 'unknown')} "
+                    f"price={state.get('price')} "
+                    f"buy_vol={activity.get('buy_volume')} "
+                    f"sell_vol={activity.get('sell_volume')}"
+                )
+    finally:
+        repository.finish_observation(entry_snapshot.transaction_signature)
+
+
+async def observe_buy(
+    trade: Trade,
+    repository: TradeRepository,
+    duration_seconds: int = OBSERVATION_SECONDS,
+) -> None:
+    repository.start_observation(trade, duration_seconds)
+    try:
+        await asyncio.sleep(duration_seconds)
+    finally:
+        repository.finish_observation(trade.signature)
+
+
+def start_buy_observation(
+    trade: Trade,
+    repository: TradeRepository,
+    duration_seconds: int = OBSERVATION_SECONDS,
+) -> asyncio.Task:
+    return asyncio.create_task(observe_buy(trade, repository, duration_seconds))

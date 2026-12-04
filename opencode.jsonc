@@ -1,0 +1,45 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Keep secrets and generated data out of the agent's reach.
+  "permissions": [
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+    { "action": "read", "resource": "*.env.*", "effect": "deny" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "edit", "resource": "data/*", "effect": "deny" },
+
+    // Ask before shell commands, except routine testing and Git inspection.
+    { "action": "shell", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "pytest *", "effect": "allow" },
+    { "action": "shell", "resource": "python -m pytest *", "effect": "allow" },
+    { "action": "shell", "resource": ".venv/bin/python -m pytest *", "effect": "allow" },
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "shell", "resource": "git diff *", "effect": "allow" },
+    { "action": "shell", "resource": "git log *", "effect": "allow" }
+  ],
+
+  // Do not wake the file watcher for virtualenvs, artifacts, or the SQLite data.
+  "watcher": {
+    "ignore": [".venv/**", "data/**", "**/__pycache__/**", ".pytest_cache/**"]
+  },
+
+  // Project command: /test [target]
+  "commands": {
+    "test": {
+      "description": "Run the smallest relevant pytest target",
+      "template": "Run the smallest relevant pytest target for this change using the project virtual environment, for example `.venv/bin/python -m pytest tests/test_sol_parser.py -q`. Use `$ARGUMENTS` as the test target when provided. Report the exact command and result, and do not make unrelated changes."
+    }
+  },
+
+  // Read-only reviewer for parsing and market-state changes.
+  "agents": {
+    "reviewer": {
+      "description": "Review changes for correctness, determinism, and missing tests without editing files",
+      "mode": "subagent",
+      "system": "Focus on correctness and determinism of transaction parsing and market-state logic, and on missing pytest coverage. Report concrete findings and file references; do not edit files.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" }
+      ]
+    }
+  }
+}

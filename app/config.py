@@ -1,0 +1,49 @@
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+SOLANA_RPC_URL = os.getenv("SOLANA_RPC_URL", "https://api.mainnet.solana.com")
+
+SOLANA_WSS_URL = os.getenv(
+    "SOLANA_WSS_URL",
+    "wss://api.mainnet.solana.com",
+)
+
+WALLET_ADDRESS = os.getenv("WALLET_ADDRESS")
+DATABASE_PATH = os.getenv("DATABASE_PATH", "data/memecoin_collector.db")
+OBSERVATION_SECONDS = int(os.getenv("OBSERVATION_SECONDS", "180"))
+OBSERVATION_INTERVAL_SECONDS = int(os.getenv("OBSERVATION_INTERVAL_SECONDS", "10"))
+SIGNATURE_BACKFILL_SECONDS = int(os.getenv("SIGNATURE_BACKFILL_SECONDS", "0"))
+SIGNATURE_BACKFILL_LIMIT = int(os.getenv("SIGNATURE_BACKFILL_LIMIT", "50"))
+RPC_RATE_LIMIT_COOLDOWN_SECONDS = float(
+    os.getenv("RPC_RATE_LIMIT_COOLDOWN_SECONDS", "30")
+)
+FAILED_SIGNATURE_RETRY_SECONDS = float(
+    os.getenv("FAILED_SIGNATURE_RETRY_SECONDS", "300")
+)
+ONCHAIN_STATE_REFRESH_SECONDS = float(
+    os.getenv("ONCHAIN_STATE_REFRESH_SECONDS", "10")
+)
+SUPPLEMENTARY_STATE_REFRESH_SECONDS = float(
+    os.getenv("SUPPLEMENTARY_STATE_REFRESH_SECONDS", "30")
+)
+SUPPLEMENTARY_MISSING_RETRY_SECONDS = float(
+    os.getenv("SUPPLEMENTARY_MISSING_RETRY_SECONDS", "5")
+)
+OBSERVATION_INTERVALS = tuple(
+    range(
+        OBSERVATION_INTERVAL_SECONDS,
+        OBSERVATION_SECONDS + 1,
+        OBSERVATION_INTERVAL_SECONDS,
+    )
+)
+
+BITQUERY_GRAPHQL_URL = os.getenv(
+    "BITQUERY_GRAPHQL_URL", "https://streaming.bitquery.io/graphql"
+)
+BITQUERY_API_KEY = os.getenv("BITQUERY_API_KEY")
+
+PUMP_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+PUMP_AMM_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
