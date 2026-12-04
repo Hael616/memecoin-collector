@@ -2,6 +2,11 @@ import base64
 from decimal import Decimal
 
 from app.config import PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID
+from app.detection.pump_event import (
+    PumpTradeEvent,
+    parse_trade_events,
+    trade_event_state,
+)
 
 LAMPORTS_PER_SOL = 1_000_000_000
 WSOL_MINT = "So11111111111111111111111111111111111111112"
@@ -115,6 +120,49 @@ def _get_wallet_transfer_movements(
                 movements.append(normalized)
 
     return movements
+
+
+def _get_account_pre_balances(transaction: dict) -> dict[str, int]:
+    message = transaction.get("message") or {}
+    if not message:
+        message = (transaction.get("transaction") or {}).get("message") or {}
+
+    account_keys = message.get("accountKeys") or []
+    meta = transaction.get("meta") or {}
+    pre_balances = meta.get("preBalances") or []
+
+    balances: dict[str, int] = {}
+    for index, account_key in enumerate(account_keys):
+        public_key = (
+            account_key.get("pubkey") if isinstance(account_key, dict) else account_key
+        )
+        if public_key and index < len(pre_balances):
+            balances[public_key] = pre_balances[index]
+    return balances
+
+
+def _get_account_balance_deltas(transaction: dict) -> dict[str, int]:
+    message = transaction.get("message") or {}
+    if not message:
+        message = (transaction.get("transaction") or {}).get("message") or {}
+
+    account_keys = message.get("accountKeys") or []
+    meta = transaction.get("meta") or {}
+    pre_balances = meta.get("preBalances") or []
+    post_balances = meta.get("postBalances") or []
+
+    deltas: dict[str, int] = {}
+    for index, account_key in enumerate(account_keys):
+        public_key = (
+            account_key.get("pubkey") if isinstance(account_key, dict) else account_key
+        )
+        if (
+            public_key
+            and index < len(pre_balances)
+            and index < len(post_balances)
+        ):
+            deltas[public_key] = post_balances[index] - pre_balances[index]
+    return deltas
 
 
 def _get_wallet_balance_delta(transaction: dict, wallet_address: str) -> int:
@@ -272,6 +320,24 @@ def _get_pumpfun_instruction_data(transaction: dict) -> tuple[str | None, bytes]
     return None, b""
 
 
+def _select_trade_event(
+    transaction: dict,
+    wallet_address: str,
+    direction: str,
+    token_mint: str,
+) -> PumpTradeEvent | None:
+    meta = transaction.get("meta") or {}
+    expected_is_buy = direction == "buy"
+    for event in parse_trade_events(meta.get("logMessages") or []):
+        if (
+            event.mint == token_mint
+            and event.user == wallet_address
+            and event.is_buy == expected_is_buy
+        ):
+            return event
+    return None
+
+
 def get_pumpfun_trade(transaction: dict, wallet_address: str) -> dict | None:
     meta = transaction.get("meta") or {}
     log_messages = meta.get("logMessages") or []
@@ -280,8 +346,16 @@ def get_pumpfun_trade(transaction: dict, wallet_address: str) -> dict | None:
     if direction is None:
         return None
 
+    token_mint = _get_token_mint(transaction, wallet_address, direction)
+    if token_mint is None:
+        return None
+
+    trade_event = _select_trade_event(
+        transaction, wallet_address, direction, token_mint
+    )
+
     all_movements = _get_wallet_transfer_movements(transaction, wallet_address)
-    if direction == "buy" and not all_movements:
+    if direction == "buy" and not all_movements and trade_event is None:
         return None
 
     relevant_movements = _get_wallet_transfer_movements(
@@ -290,63 +364,95 @@ def get_pumpfun_trade(transaction: dict, wallet_address: str) -> dict | None:
         direction="outgoing" if direction == "buy" else "incoming",
     )
     wallet_balance_delta = _get_wallet_balance_delta(transaction, wallet_address)
-    if direction == "sell" and not relevant_movements and wallet_balance_delta <= 0:
+    if (
+        direction == "sell"
+        and not relevant_movements
+        and wallet_balance_delta <= 0
+        and trade_event is None
+    ):
         return None
 
-    instruction_quote_lamports = None
-    _, instruction_data = _get_pumpfun_instruction_data(transaction)
-    if len(instruction_data) >= 16:
-        try:
-            instruction_quote_lamports = decode_u64_at_offset(instruction_data, 8)
-        except ValueError:
-            instruction_quote_lamports = None
+    tx_fee_lamports = int(meta.get("fee") or 0)
+    if trade_event is not None:
+        quote_lamports = trade_event.sol_amount
+        fee_lamports = trade_event.fee + trade_event.creator_fee
+        if direction == "buy":
+            net_lamports = quote_lamports
+            gross_lamports = net_lamports + fee_lamports
+        else:
+            gross_lamports = quote_lamports
+            net_lamports = max(gross_lamports - fee_lamports, 0)
+    else:
+        instruction_quote_lamports = None
+        _, instruction_data = _get_pumpfun_instruction_data(transaction)
+        if len(instruction_data) >= 16:
+            try:
+                instruction_quote_lamports = decode_u64_at_offset(
+                    instruction_data, 8
+                )
+            except ValueError:
+                instruction_quote_lamports = None
 
-    quote_lamports = next(
-        (
-            movement["lamports"]
-            for movement in relevant_movements
-            if movement["lamports"] == instruction_quote_lamports
-        ),
-        None,
-    )
-    if quote_lamports is None and relevant_movements:
-        quote_lamports = (
-            sum(movement["lamports"] for movement in relevant_movements)
-            if _is_amm_trade(log_messages)
-            else max(movement["lamports"] for movement in relevant_movements)
+        quote_lamports = next(
+            (
+                movement["lamports"]
+                for movement in relevant_movements
+                if movement["lamports"] == instruction_quote_lamports
+            ),
+            None,
         )
-    if quote_lamports is None and direction == "sell":
-        fee_lamports = int(meta.get("fee") or 0)
-        quote_lamports = wallet_balance_delta + fee_lamports
+        if quote_lamports is None and relevant_movements:
+            quote_lamports = (
+                sum(movement["lamports"] for movement in relevant_movements)
+                if _is_amm_trade(log_messages)
+                else max(movement["lamports"] for movement in relevant_movements)
+            )
+        if quote_lamports is None and direction == "sell":
+            quote_lamports = wallet_balance_delta + tx_fee_lamports
 
-    if quote_lamports is None:
-        return None
+        if quote_lamports is None:
+            return None
+
+        net_lamports = quote_lamports
+        if direction == "buy":
+            pre_balances = _get_account_pre_balances(transaction)
+            fee_lamports = sum(
+                movement["lamports"]
+                for movement in all_movements
+                if movement["lamports"] != quote_lamports
+                and pre_balances.get(movement["destination"], 0) > 0
+            )
+            gross_lamports = net_lamports + fee_lamports
+        else:
+            deltas = _get_account_balance_deltas(transaction)
+            outflows = [
+                -delta
+                for public_key, delta in deltas.items()
+                if public_key != wallet_address and delta < 0
+            ]
+            curve_outflow = max(outflows, default=0)
+            gross_lamports = max(net_lamports, curve_outflow)
+            fee_lamports = gross_lamports - net_lamports
 
     matching = [
         movement
         for movement in relevant_movements
         if movement["lamports"] == quote_lamports
     ]
-    if not matching and direction == "sell":
+    if not matching:
         matching = [
             {
-                "source": None,
-                "destination": wallet_address,
+                "source": wallet_address if direction == "buy" else None,
+                "destination": wallet_address if direction == "sell" else None,
                 "lamports": quote_lamports,
                 "sol": str(lamports_to_sol(quote_lamports)),
             }
         ]
-    if not matching:
-        matching = relevant_movements[:1]
 
     quote_movement = matching[0]
     other_movements = [
         movement for movement in all_movements if movement != quote_movement
     ]
-
-    token_mint = _get_token_mint(transaction, wallet_address, direction)
-    if token_mint is None:
-        return None
 
     return {
         "direction": direction,
@@ -356,9 +462,18 @@ def get_pumpfun_trade(transaction: dict, wallet_address: str) -> dict | None:
         "token_mint": token_mint,
         "quote_lamports": quote_lamports,
         "quote_sol": str(lamports_to_sol(quote_lamports)),
+        "gross_lamports": gross_lamports,
+        "gross_sol": str(lamports_to_sol(gross_lamports)),
+        "fee_lamports": fee_lamports,
+        "fee_sol": str(lamports_to_sol(fee_lamports)),
+        "net_lamports": net_lamports,
+        "net_sol": str(lamports_to_sol(net_lamports)),
+        "tx_fee_lamports": tx_fee_lamports,
+        "tx_fee_sol": str(lamports_to_sol(tx_fee_lamports)),
         "quote_movement": quote_movement,
         "all_wallet_sol_movements": all_movements,
         "other_sol_movements": other_movements,
+        "trade_event": trade_event,
     }
 
 
@@ -396,6 +511,11 @@ def get_trade_summary(
     )
     delta = Decimal(raw_delta) / (Decimal(10) ** Decimal(decimals))
 
+    event = trade.get("trade_event")
+    post_trade_state = (
+        trade_event_state(event, decimals) if event is not None else None
+    )
+
     return {
         "signature": signature or transaction.get("signature") or "",
         "timestamp": (
@@ -405,9 +525,14 @@ def get_trade_summary(
         "side": trade["direction"],
         "mint": trade["token_mint"],
         "sol_amount": float(trade["quote_sol"]),
+        "gross_sol": float(trade["gross_sol"]),
+        "fee_sol": float(trade["fee_sol"]),
+        "net_sol": float(trade["net_sol"]),
+        "tx_fee_sol": float(trade["tx_fee_sol"]),
         "token_amount": float(delta),
         "token_decimals": decimals,
         "program": "pump.fun",
+        "post_trade_state": post_trade_state,
     }
 
 

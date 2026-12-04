@@ -29,8 +29,30 @@ provider:
 - `market_cap_sol` — `token_total_supply_ui * price_sol`.
 - `liquidity_sol` — `2 * virtual_sol_reserves` while the token is on the bonding
   curve.
-- `token_price_sol_at_entry` — the wallet's actual fill:
+- `token_price_sol_at_entry` — the wallet's curve fill:
   `sol_spent / token_amount`.
+- `token_price_sol_at_entry_gross` — the all-in fill including Pump.fun fees:
+  `(sol_spent + fee_sol) / token_amount`.
+
+Entry snapshots use the Pump.fun `TradeEvent` emitted by the buy transaction for
+the exact post-trade curve state. This avoids comparing the fill to a curve
+snapshot read seconds later, after other trades have moved the price.
+
+Pump.fun trade rows keep three SOL bases:
+
+- `gross_sol` — total swap value before Pump.fun fees. For buys this is the
+  full wallet debit, including the protocol and creator fees; for sells it is
+  the gross curve output.
+- `fee_sol` — Pump.fun protocol plus creator fees.
+- `net_sol` — after Pump.fun fees. For buys this is the amount that reached the
+  curve; for sells it is the amount returned to the wallet before the network
+  fee.
+- `tx_fee_sol` — Solana network fee from transaction metadata.
+
+For a round trip after Pump.fun fees, compare buy `gross_sol` with sell
+`net_sol`. Comparing buy `sol_amount` with sell `sol_amount` measures the curve
+price move and omits the buy fee, so it understates the loss on a losing round
+trip. Temporary associated-token-account rent is excluded from these fields.
 
 Mint decimals are read from the mint account and cached. USD values (`price`,
 `market_cap`, `liquidity`) are optional enrichment: when a SOL/USD rate is

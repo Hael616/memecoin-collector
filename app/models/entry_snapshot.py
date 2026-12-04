@@ -20,6 +20,10 @@ class EntrySnapshot:
     token_amount: Decimal
     token_decimals: int | None = None
     token_price_sol_at_entry: Decimal | None = None
+    gross_sol_spent: Decimal | None = None
+    fee_sol: Decimal | None = None
+    tx_fee_sol: Decimal | None = None
+    token_price_sol_at_entry_gross: Decimal | None = None
     market_cap_sol_at_entry: Decimal | None = None
     liquidity_sol_at_entry: Decimal | None = None
     token_price_at_entry: Decimal | None = None
@@ -65,6 +69,25 @@ class EntrySnapshot:
                 str(trade.sol_amount)
             ) / Decimal(str(trade.token_amount))
 
+        fee_sol = (
+            Decimal(str(trade.fee_sol)) if trade.fee_sol is not None else None
+        )
+        gross_sol = (
+            Decimal(str(trade.gross_sol))
+            if trade.gross_sol is not None
+            else Decimal(str(trade.sol_amount)) + (fee_sol or Decimal(0))
+        )
+        tx_fee_sol = (
+            Decimal(str(trade.tx_fee_sol))
+            if trade.tx_fee_sol is not None
+            else None
+        )
+        token_price_sol_at_entry_gross = None
+        if trade.token_amount > 0:
+            token_price_sol_at_entry_gross = gross_sol / Decimal(
+                str(trade.token_amount)
+            )
+
         return cls(
             wallet_address=trade.wallet,
             token_mint=trade.mint,
@@ -78,6 +101,10 @@ class EntrySnapshot:
             token_amount=Decimal(str(trade.token_amount)),
             token_decimals=token_decimals,
             token_price_sol_at_entry=token_price_sol_at_entry,
+            gross_sol_spent=gross_sol,
+            fee_sol=fee_sol,
+            tx_fee_sol=tx_fee_sol,
+            token_price_sol_at_entry_gross=token_price_sol_at_entry_gross,
             market_cap_sol_at_entry=state.get("market_cap_sol"),
             liquidity_sol_at_entry=state.get("liquidity_sol"),
             raw_reference=raw_reference,
@@ -101,6 +128,20 @@ class EntrySnapshot:
             "token_price_sol_at_entry": (
                 str(self.token_price_sol_at_entry)
                 if self.token_price_sol_at_entry is not None
+                else None
+            ),
+            "gross_sol_spent": (
+                str(self.gross_sol_spent)
+                if self.gross_sol_spent is not None
+                else None
+            ),
+            "fee_sol": str(self.fee_sol) if self.fee_sol is not None else None,
+            "tx_fee_sol": (
+                str(self.tx_fee_sol) if self.tx_fee_sol is not None else None
+            ),
+            "token_price_sol_at_entry_gross": (
+                str(self.token_price_sol_at_entry_gross)
+                if self.token_price_sol_at_entry_gross is not None
                 else None
             ),
             "market_cap_sol_at_entry": (

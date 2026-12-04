@@ -26,7 +26,11 @@ class TradeRepository:
 					token_amount REAL NOT NULL,
 					program TEXT NOT NULL,
 					latency_json TEXT NOT NULL,
-					token_decimals INTEGER
+					token_decimals INTEGER,
+					gross_sol REAL,
+					fee_sol REAL,
+					net_sol REAL,
+					tx_fee_sol REAL
 				);
 				CREATE TABLE IF NOT EXISTS observations (
 					id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -80,6 +84,10 @@ class TradeRepository:
                     token_amount TEXT NOT NULL,
                     token_decimals INTEGER,
                     token_price_sol_at_entry TEXT,
+                    gross_sol_spent TEXT,
+                    fee_sol TEXT,
+                    tx_fee_sol TEXT,
+                    token_price_sol_at_entry_gross TEXT,
                     market_cap_sol_at_entry TEXT,
                     liquidity_sol_at_entry TEXT,
                     token_price_at_entry TEXT,
@@ -127,10 +135,17 @@ class TradeRepository:
             trade_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(trades)")
             }
-            if "token_decimals" not in trade_columns:
-                connection.execute(
-                    "ALTER TABLE trades ADD COLUMN token_decimals INTEGER"
-                )
+            for column, definition in (
+                ("token_decimals", "INTEGER"),
+                ("gross_sol", "REAL"),
+                ("fee_sol", "REAL"),
+                ("net_sol", "REAL"),
+                ("tx_fee_sol", "REAL"),
+            ):
+                if column not in trade_columns:
+                    connection.execute(
+                        f"ALTER TABLE trades ADD COLUMN {column} {definition}"
+                    )
 
             entry_columns = {
                 row["name"]
@@ -139,6 +154,10 @@ class TradeRepository:
             for column, definition in (
                 ("token_decimals", "INTEGER"),
                 ("token_price_sol_at_entry", "TEXT"),
+                ("gross_sol_spent", "TEXT"),
+                ("fee_sol", "TEXT"),
+                ("tx_fee_sol", "TEXT"),
+                ("token_price_sol_at_entry_gross", "TEXT"),
                 ("market_cap_sol_at_entry", "TEXT"),
                 ("liquidity_sol_at_entry", "TEXT"),
             ):
@@ -153,8 +172,9 @@ class TradeRepository:
                 """
 				INSERT OR REPLACE INTO trades
 				(signature, timestamp, timestamp_human, wallet, side, mint,
-				 sol_amount, token_amount, program, latency_json, token_decimals)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 sol_amount, token_amount, program, latency_json, token_decimals,
+				 gross_sol, fee_sol, net_sol, tx_fee_sol)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				""",
                 (
                     trade.signature,
@@ -168,6 +188,10 @@ class TradeRepository:
                     trade.program,
                     json.dumps(trade.latency_ms),
                     trade.token_decimals,
+                    trade.gross_sol,
+                    trade.fee_sol,
+                    trade.net_sol,
+                    trade.tx_fee_sol,
                 ),
             )
 
@@ -346,10 +370,12 @@ class TradeRepository:
                     transaction_time, observed_at, snapshot_created_at,
                     detection_latency_ms, sol_spent, token_amount,
                     token_decimals, token_price_sol_at_entry,
+                    gross_sol_spent, fee_sol, tx_fee_sol,
+                    token_price_sol_at_entry_gross,
                     market_cap_sol_at_entry, liquidity_sol_at_entry,
                     token_price_at_entry, market_cap_at_entry,
                     liquidity_at_entry, source, raw_reference_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(transaction_signature) DO NOTHING
                 """,
                 (
@@ -371,6 +397,22 @@ class TradeRepository:
                     (
                         str(snapshot.token_price_sol_at_entry)
                         if snapshot.token_price_sol_at_entry is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.gross_sol_spent)
+                        if snapshot.gross_sol_spent is not None
+                        else None
+                    ),
+                    str(snapshot.fee_sol) if snapshot.fee_sol is not None else None,
+                    (
+                        str(snapshot.tx_fee_sol)
+                        if snapshot.tx_fee_sol is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.token_price_sol_at_entry_gross)
+                        if snapshot.token_price_sol_at_entry_gross is not None
                         else None
                     ),
                     (

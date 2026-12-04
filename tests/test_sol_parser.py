@@ -1,4 +1,5 @@
 import base64
+import struct
 
 from app.detection.sol_parser import (
     decode_u64_at_offset,
@@ -7,9 +8,49 @@ from app.detection.sol_parser import (
     _get_trade_direction,
 )
 
+ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 RAW_INSTRUCTION_BYTES = bytes.fromhex(
     "c2ab1c46684d5b2f008c8647000000003e74b14b71150000"
 )
+
+
+def b58decode(value: str) -> bytes:
+    number = 0
+    for character in value:
+        number = number * 58 + ALPHABET.index(character)
+    raw = number.to_bytes((number.bit_length() + 7) // 8, "big")
+    padding = len(value) - len(value.lstrip("1"))
+    return b"\x00" * padding + raw
+
+
+def build_trade_event(
+    *,
+    mint: str,
+    user: str,
+    sol_amount: int,
+    token_amount: int,
+    is_buy: bool,
+    virtual_sol: int,
+    virtual_token: int,
+    real_sol: int,
+    real_token: int,
+    fee: int,
+    creator_fee: int,
+) -> str:
+    raw = (
+        bytes.fromhex("bddb7fd34ee661ee")
+        + b58decode(mint)
+        + struct.pack("<QQ", sol_amount, token_amount)
+        + bytes([1 if is_buy else 0])
+        + b58decode(user)
+        + struct.pack("<q", 1710000000)
+        + struct.pack("<QQQQ", virtual_sol, virtual_token, real_sol, real_token)
+        + b58decode("BWNNnhN6id5j71h5wfkzmXjnV2fgF9zA61FqGJJjnakw")
+        + struct.pack("<QQ", 95, fee)
+        + b58decode("2Nt9j33RrSiCoRMkvHhNuXJhYDNBuJNzT2ptvspsdaWT")
+        + struct.pack("<QQ", 30, creator_fee)
+    )
+    return "Program data: " + base64.b64encode(raw).decode("ascii")
 
 
 def test_decode_pumpfun_quote_amount_at_offset_8():
@@ -260,6 +301,122 @@ def test_trade_summary_matches_public_contract():
     assert summary["token_amount"] == 1.0
     assert summary["token_decimals"] == 9
     assert summary["program"] == "pump.fun"
+
+
+def test_buy_uses_trade_event_for_gross_fee_and_post_trade_state():
+    wallet = "D5M2pW1sZ9fQGcXh6u4L2rBwNn8YJ3VtkbCzE7F4mKpA"
+    mint = "3J8Kc7vN3vCkz3VQ8WjXQnQm8S9GaTdH1qD7GkCx8u9X"
+    transaction = {
+        "blockTime": 1710000000,
+        "meta": {
+            "fee": 45_000,
+            "logMessages": [
+                "Program log: Instruction: BuyExactQuoteInV2",
+                build_trade_event(
+                    mint=mint,
+                    user=wallet,
+                    sol_amount=9_876_542,
+                    token_amount=27_353_737_237,
+                    is_buy=True,
+                    virtual_sol=107_813_832_500,
+                    virtual_token=298_570_226_606_079,
+                    real_sol=77_813_832_500,
+                    real_token=18_670_226_606_079,
+                    fee=93_828,
+                    creator_fee=29_630,
+                ),
+            ],
+            "preTokenBalances": [
+                {
+                    "owner": wallet,
+                    "mint": mint,
+                    "accountIndex": 1,
+                    "uiTokenAmount": {"amount": "0", "decimals": 6},
+                }
+            ],
+            "postTokenBalances": [
+                {
+                    "owner": wallet,
+                    "mint": mint,
+                    "accountIndex": 1,
+                    "uiTokenAmount": {
+                        "amount": "27353737237",
+                        "decimals": 6,
+                    },
+                }
+            ],
+        },
+        "message": {"accountKeys": [wallet]},
+    }
+
+    summary = get_trade_summary(transaction, wallet, signature="event-buy")
+
+    assert summary is not None
+    assert summary["sol_amount"] == 0.009876542
+    assert summary["gross_sol"] == 0.01
+    assert summary["fee_sol"] == 0.000123458
+    assert summary["net_sol"] == 0.009876542
+    assert summary["tx_fee_sol"] == 0.000045
+    assert summary["post_trade_state"]["price_sol"] == (
+        summary["post_trade_state"]["virtual_sol_reserves_sol"]
+        / summary["post_trade_state"]["virtual_token_reserves_ui"]
+    )
+
+
+def test_sell_uses_trade_event_for_gross_sell_and_net_wallet_proceeds():
+    wallet = "D5M2pW1sZ9fQGcXh6u4L2rBwNn8YJ3VtkbCzE7F4mKpA"
+    mint = "3J8Kc7vN3vCkz3VQ8WjXQnQm8S9GaTdH1qD7GkCx8u9X"
+    transaction = {
+        "blockTime": 1710000016,
+        "meta": {
+            "fee": 45_000,
+            "logMessages": [
+                "Program log: Instruction: SellV2",
+                build_trade_event(
+                    mint=mint,
+                    user=wallet,
+                    sol_amount=9_911_375,
+                    token_amount=27_353_737_237,
+                    is_buy=False,
+                    virtual_sol=107_993_892_662,
+                    virtual_token=298_072_415_253_142,
+                    real_sol=77_993_892_662,
+                    real_token=18_172_415_253_142,
+                    fee=94_159,
+                    creator_fee=29_735,
+                ),
+            ],
+            "preTokenBalances": [
+                {
+                    "owner": wallet,
+                    "mint": mint,
+                    "accountIndex": 1,
+                    "uiTokenAmount": {
+                        "amount": "27353737237",
+                        "decimals": 6,
+                    },
+                }
+            ],
+            "postTokenBalances": [
+                {
+                    "owner": wallet,
+                    "mint": mint,
+                    "accountIndex": 1,
+                    "uiTokenAmount": {"amount": "0", "decimals": 6},
+                }
+            ],
+        },
+        "message": {"accountKeys": [wallet]},
+    }
+
+    summary = get_trade_summary(transaction, wallet, signature="event-sell")
+
+    assert summary is not None
+    assert summary["sol_amount"] == 0.009911375
+    assert summary["gross_sol"] == 0.009911375
+    assert summary["fee_sol"] == 0.000123894
+    assert summary["net_sol"] == 0.009787481
+    assert summary["tx_fee_sol"] == 0.000045
 
 
 def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():

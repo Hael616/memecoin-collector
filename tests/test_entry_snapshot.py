@@ -82,6 +82,10 @@ def make_sol_metric_buy() -> Trade:
         sol_amount=0.098765431,
         token_amount=2115987.286993,
         token_decimals=6,
+        gross_sol=0.1,
+        fee_sol=0.001234569,
+        net_sol=0.098765431,
+        tx_fee_sol=0.000045,
     )
 
 
@@ -98,6 +102,12 @@ def test_entry_snapshot_derives_entry_price_and_onchain_sol_metrics():
 
     assert snapshot.token_decimals == 6
     assert snapshot.token_price_sol_at_entry == Decimal("0.098765431") / Decimal(
+        "2115987.286993"
+    )
+    assert snapshot.gross_sol_spent == Decimal("0.1")
+    assert snapshot.fee_sol == Decimal("0.001234569")
+    assert snapshot.tx_fee_sol == Decimal("0.000045")
+    assert snapshot.token_price_sol_at_entry_gross == Decimal("0.1") / Decimal(
         "2115987.286993"
     )
     assert snapshot.market_cap_sol_at_entry == Decimal("46.7948957976")
@@ -120,7 +130,8 @@ def test_repository_persists_entry_sol_metrics(tmp_path):
 
     with get_connection(str(tmp_path / "collector.db")) as connection:
         row = connection.execute(
-            "SELECT token_decimals, token_price_sol_at_entry, "
+            "SELECT token_decimals, token_price_sol_at_entry, gross_sol_spent, "
+            "fee_sol, tx_fee_sol, token_price_sol_at_entry_gross, "
             "market_cap_sol_at_entry, liquidity_sol_at_entry "
             "FROM entry_snapshots WHERE transaction_signature = ?",
             ("sol-metrics",),
@@ -128,5 +139,12 @@ def test_repository_persists_entry_sol_metrics(tmp_path):
 
     assert row["token_decimals"] == 6
     assert Decimal(row["token_price_sol_at_entry"]) == snapshot.token_price_sol_at_entry
+    assert Decimal(row["gross_sol_spent"]) == snapshot.gross_sol_spent
+    assert Decimal(row["fee_sol"]) == snapshot.fee_sol
+    assert Decimal(row["tx_fee_sol"]) == snapshot.tx_fee_sol
+    assert (
+        Decimal(row["token_price_sol_at_entry_gross"])
+        == snapshot.token_price_sol_at_entry_gross
+    )
     assert Decimal(row["market_cap_sol_at_entry"]) == snapshot.market_cap_sol_at_entry
     assert Decimal(row["liquidity_sol_at_entry"]) == snapshot.liquidity_sol_at_entry

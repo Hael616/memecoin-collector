@@ -112,7 +112,9 @@ async def process_signature(
     repository.save_trade(trade)
     print(
         f"[TRADE] {trade.side} mint={trade.mint} sol={trade.sol_amount} "
-        f"tokens={trade.token_amount} sig={trade.signature}"
+        f"gross={trade.gross_sol} fee={trade.fee_sol} net={trade.net_sol} "
+        f"tx_fee={trade.tx_fee_sol} tokens={trade.token_amount} "
+        f"sig={trade.signature}"
     )
     entry_snapshot = None
     if trade.side == "buy":
@@ -125,6 +127,34 @@ async def process_signature(
         )
         try:
             entry_state = market_data.get_current_state(trade.mint)
+            post_trade_state = summary.get("post_trade_state")
+            if post_trade_state:
+                token_supply = entry_state.get("token_total_supply_ui")
+                entry_state = {**entry_state, **post_trade_state}
+                if (
+                    token_supply is not None
+                    and post_trade_state.get("price_sol") is not None
+                ):
+                    entry_state["market_cap_sol"] = (
+                        token_supply * post_trade_state["price_sol"]
+                    )
+                entry_state["source"] = "solana"
+                entry_state["raw_reference"] = {
+                    **entry_state.get("raw_reference", {}),
+                    "trade_event": {
+                        "signature": trade.signature,
+                        "slot": transaction.get("slot"),
+                        "timestamp": summary.get("timestamp"),
+                    },
+                }
+                entry_state["sources"] = {
+                    **entry_state.get("sources", {}),
+                    "price_sol": "solana_trade_event",
+                    "market_cap_sol": "solana_trade_event",
+                    "liquidity_sol": "solana_trade_event",
+                    "virtual_sol_reserves": "solana_trade_event",
+                    "virtual_token_reserves": "solana_trade_event",
+                }
             entry_snapshot = create_entry_snapshot(
                 trade,
                 observed_at=observed_at,
@@ -139,6 +169,9 @@ async def process_signature(
             print(
                 f"[ENTRY] mint={trade.mint} "
                 f"token_price_sol={entry_snapshot.token_price_sol_at_entry} "
+                f"gross_price_sol={entry_snapshot.token_price_sol_at_entry_gross} "
+                f"fee_sol={entry_snapshot.fee_sol} "
+                f"curve_price_sol={entry_state.get('price_sol')} "
                 f"market_cap_sol={entry_snapshot.market_cap_sol_at_entry} "
                 f"liquidity_sol={entry_snapshot.liquidity_sol_at_entry}"
             )
