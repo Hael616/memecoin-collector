@@ -113,7 +113,8 @@ All settings are read from the environment through `app/config.py`
 | `OBSERVATION_INTERVAL_SECONDS` | `10` | Spacing between checkpoints |
 | `OBSERVE_AFTER_SELL` | `1` | Keep observing the token after the wallet sells |
 | `SIGNATURE_BACKFILL_SECONDS` | `0` | Signature polling interval; `0` disables it |
-| `SIGNATURE_BACKFILL_LIMIT` | `50` | Signatures fetched per backfill poll |
+| `SIGNATURE_BACKFILL_LIMIT` | `50` | Signatures fetched per wallet per poll |
+| `SIGNATURE_BACKFILL_MAX_PER_CYCLE` | `10` | Global signatures scheduled per backfill cycle |
 | `RPC_RATE_LIMIT_COOLDOWN_SECONDS` | `30` | Cooldown after an RPC rate-limit response |
 | `FAILED_SIGNATURE_RETRY_SECONDS` | `300` | Delay before retrying a failed transaction fetch |
 | `ONCHAIN_STATE_REFRESH_SECONDS` | `10` | On-chain state refresh interval |
@@ -128,6 +129,11 @@ time. The list is derived from `OBSERVATION_SECONDS` and
 skipped rather than recorded at the wrong target time. By default the window
 keeps running after a sell so post-entry behavior is not censored by the exit;
 set `OBSERVE_AFTER_SELL=0` to stop at the sell.
+
+Backfill schedules at most `SIGNATURE_BACKFILL_MAX_PER_CYCLE` signatures
+across all wallets per cycle, rotating the starting wallet so none is starved.
+It stops scheduling while the RPC is cooling down. On the free tier, start
+with `SIGNATURE_BACKFILL_SECONDS=3` and `SIGNATURE_BACKFILL_LIMIT=5`.
 
 ## Run
 

@@ -14,6 +14,7 @@ from app.config import (
     FAILED_SIGNATURE_RETRY_SECONDS,
     OBSERVE_AFTER_SELL,
     SIGNATURE_BACKFILL_LIMIT,
+    SIGNATURE_BACKFILL_MAX_PER_CYCLE,
     SIGNATURE_BACKFILL_SECONDS,
     SOLANA_WSS_URL,
     WALLET_ADDRESS,
@@ -345,6 +346,93 @@ def release_signature(
         failed_signatures[signature] = time.monotonic() + retry_after
 
 
+async def backfill_cycle(
+    *,
+    http_client: httpx.AsyncClient,
+    repository: TradeRepository,
+    market_data: MarketDataLayer,
+    observation_tasks: set[asyncio.Task],
+    transaction_tasks: set[asyncio.Task],
+    active_observations: dict[str, set[asyncio.Task]],
+    rpc_slots: asyncio.Semaphore,
+    scheduled_signatures: set[str],
+    failed_signatures: dict[str, float],
+    wallets: Sequence[str],
+    start_index: int,
+    max_per_cycle: int,
+) -> int:
+    """Schedule at most `max_per_cycle` signatures, rotating wallet priority.
+
+    The limit is global across wallets: with several watched wallets, a
+    per-wallet limit multiplies RPC traffic and starves all of them when the
+    endpoint throttles. The next cycle starts at the next wallet so no wallet
+    is permanently skipped.
+    """
+    if not wallets:
+        return 0
+
+    ordered = list(wallets[start_index:]) + list(wallets[:start_index])
+    next_index = (start_index + 1) % len(wallets)
+    scheduled = 0
+
+    for wallet_address in ordered:
+        if scheduled >= max_per_cycle:
+            break
+        if rpc_cooldown_remaining() > 0:
+            break
+
+        remaining = max_per_cycle - scheduled
+        recent = await get_recent_signatures(
+            wallet_address,
+            http_client,
+            limit=max(1, min(SIGNATURE_BACKFILL_LIMIT, remaining)),
+        )
+        # getSignaturesForAddress returns newest first; replay oldest first so
+        # buys are scheduled before the sells that close them.
+        for item in reversed(recent):
+            if scheduled >= max_per_cycle:
+                break
+            signature = item.get("signature")
+            if (
+                not signature
+                or signature in scheduled_signatures
+                or repository.has_trade(signature)
+                or failed_signatures.get(signature, 0) > time.monotonic()
+            ):
+                continue
+            scheduled_signatures.add(signature)
+            task = asyncio.create_task(
+                process_signature(
+                    signature,
+                    time.time(),
+                    time.monotonic(),
+                    http_client=http_client,
+                    repository=repository,
+                    market_data=market_data,
+                    observation_tasks=observation_tasks,
+                    active_observations=active_observations,
+                    rpc_slots=rpc_slots,
+                    wallet_addresses=(wallet_address,),
+                )
+            )
+            transaction_tasks.add(task)
+            task.add_done_callback(transaction_tasks.discard)
+            task.add_done_callback(
+                partial(
+                    release_signature,
+                    signature=signature,
+                    scheduled_signatures=scheduled_signatures,
+                    failed_signatures=failed_signatures,
+                )
+            )
+            scheduled += 1
+
+        if rpc_cooldown_remaining() > 0:
+            break
+
+    return next_index
+
+
 async def backfill_signatures(
     *,
     http_client: httpx.AsyncClient,
@@ -357,50 +445,27 @@ async def backfill_signatures(
     scheduled_signatures: set[str],
     failed_signatures: dict[str, float],
     wallets: Sequence[str] = WALLET_ADDRESSES,
+    max_per_cycle: int = SIGNATURE_BACKFILL_MAX_PER_CYCLE,
 ) -> None:
+    start_index = 0
     while True:
-        for wallet_address in wallets:
-            recent = await get_recent_signatures(
-                wallet_address,
-                http_client,
-                limit=SIGNATURE_BACKFILL_LIMIT,
-            )
-            # getSignaturesForAddress returns newest first; replay oldest first
-            # so buys are scheduled before the sells that close them.
-            for item in reversed(recent):
-                signature = item.get("signature")
-                if (
-                    not signature
-                    or signature in scheduled_signatures
-                    or repository.has_trade(signature)
-                    or failed_signatures.get(signature, 0) > time.monotonic()
-                ):
-                    continue
-                scheduled_signatures.add(signature)
-                task = asyncio.create_task(
-                    process_signature(
-                        signature,
-                        time.time(),
-                        time.monotonic(),
-                        http_client=http_client,
-                        repository=repository,
-                        market_data=market_data,
-                        observation_tasks=observation_tasks,
-                        active_observations=active_observations,
-                        rpc_slots=rpc_slots,
-                        wallet_addresses=(wallet_address,),
-                    )
-                )
-                transaction_tasks.add(task)
-                task.add_done_callback(transaction_tasks.discard)
-                task.add_done_callback(
-                    partial(
-                        release_signature,
-                        signature=signature,
-                        scheduled_signatures=scheduled_signatures,
-                        failed_signatures=failed_signatures,
-                    )
-                )
+        if rpc_cooldown_remaining() > 0:
+            await asyncio.sleep(max(SIGNATURE_BACKFILL_SECONDS, 1.0))
+            continue
+        start_index = await backfill_cycle(
+            http_client=http_client,
+            repository=repository,
+            market_data=market_data,
+            observation_tasks=observation_tasks,
+            transaction_tasks=transaction_tasks,
+            active_observations=active_observations,
+            rpc_slots=rpc_slots,
+            scheduled_signatures=scheduled_signatures,
+            failed_signatures=failed_signatures,
+            wallets=wallets,
+            start_index=start_index,
+            max_per_cycle=max_per_cycle,
+        )
         await asyncio.sleep(SIGNATURE_BACKFILL_SECONDS)
 
 
