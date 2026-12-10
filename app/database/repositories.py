@@ -1,10 +1,23 @@
 import json
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from app.database.connection import get_connection
 from app.models.entry_snapshot import EntrySnapshot
 from app.models.observation import ObservationSnapshot
 from app.models.trade import Trade
+
+
+def _decimal_value(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    return Decimal(str(value))
+
+
+def _datetime_value(value: object) -> datetime | None:
+    if not value:
+        return None
+    return datetime.fromisoformat(str(value))
 
 
 class TradeRepository:
@@ -492,3 +505,186 @@ class TradeRepository:
                 )
             )
         return trades
+
+    def get_entry_snapshots(
+        self, wallet: str | None = None
+    ) -> list[EntrySnapshot]:
+        """Return buy entry snapshots ordered by transaction time."""
+        query = """
+            SELECT transaction_signature, wallet_address, token_mint, slot,
+                   transaction_time, observed_at, snapshot_created_at,
+                   detection_latency_ms, sol_spent, token_amount,
+                   token_decimals, token_price_sol_at_entry,
+                   gross_sol_spent, fee_sol, tx_fee_sol,
+                   token_price_sol_at_entry_gross,
+                   market_cap_sol_at_entry, liquidity_sol_at_entry,
+                   token_price_at_entry, market_cap_at_entry,
+                   liquidity_at_entry, source, raw_reference_json
+            FROM entry_snapshots
+        """
+        parameters: tuple[str, ...] = ()
+        if wallet is not None:
+            query += " WHERE wallet_address = ?"
+            parameters = (wallet,)
+        query += " ORDER BY transaction_time, transaction_signature"
+
+        with get_connection(self.database_path) as connection:
+            rows = connection.execute(query, parameters).fetchall()
+
+        entries: list[EntrySnapshot] = []
+        for row in rows:
+            try:
+                raw_reference = (
+                    json.loads(row["raw_reference_json"])
+                    if row["raw_reference_json"]
+                    else None
+                )
+            except (TypeError, ValueError):
+                raw_reference = None
+            entries.append(
+                EntrySnapshot(
+                    wallet_address=row["wallet_address"],
+                    token_mint=row["token_mint"],
+                    transaction_signature=row["transaction_signature"],
+                    slot=row["slot"],
+                    transaction_time=_datetime_value(row["transaction_time"]),
+                    observed_at=_datetime_value(row["observed_at"]),
+                    snapshot_created_at=_datetime_value(
+                        row["snapshot_created_at"]
+                    ),
+                    detection_latency_ms=row["detection_latency_ms"],
+                    sol_spent=_decimal_value(row["sol_spent"]) or Decimal(0),
+                    token_amount=_decimal_value(row["token_amount"])
+                    or Decimal(0),
+                    token_decimals=row["token_decimals"],
+                    token_price_sol_at_entry=_decimal_value(
+                        row["token_price_sol_at_entry"]
+                    ),
+                    gross_sol_spent=_decimal_value(row["gross_sol_spent"]),
+                    fee_sol=_decimal_value(row["fee_sol"]),
+                    tx_fee_sol=_decimal_value(row["tx_fee_sol"]),
+                    token_price_sol_at_entry_gross=_decimal_value(
+                        row["token_price_sol_at_entry_gross"]
+                    ),
+                    market_cap_sol_at_entry=_decimal_value(
+                        row["market_cap_sol_at_entry"]
+                    ),
+                    liquidity_sol_at_entry=_decimal_value(
+                        row["liquidity_sol_at_entry"]
+                    ),
+                    token_price_at_entry=_decimal_value(
+                        row["token_price_at_entry"]
+                    ),
+                    market_cap_at_entry=_decimal_value(
+                        row["market_cap_at_entry"]
+                    ),
+                    liquidity_at_entry=_decimal_value(
+                        row["liquidity_at_entry"]
+                    ),
+                    source=row["source"],
+                    raw_reference=raw_reference,
+                )
+            )
+        return entries
+
+    def get_observation_snapshots(
+        self,
+        wallet: str | None = None,
+        entry_snapshot_id: str | None = None,
+    ) -> list[ObservationSnapshot]:
+        """Return checkpoint snapshots ordered by entry and elapsed time."""
+        query = """
+            SELECT entry_snapshot_id, wallet_address, token_mint, observed_at,
+                   target_at, elapsed_seconds, price, market_cap,
+                   market_cap_sol, liquidity, liquidity_unit, liquidity_sol,
+                   price_sol, buy_volume, sell_volume, total_volume, net_flow,
+                   buy_count, sell_count, bonding_curve_complete,
+                   virtual_sol_reserves, virtual_token_reserves, source,
+                   raw_reference_json
+            FROM observation_snapshots
+        """
+        clauses: list[str] = []
+        parameters: list[str] = []
+        if wallet is not None:
+            clauses.append("wallet_address = ?")
+            parameters.append(wallet)
+        if entry_snapshot_id is not None:
+            clauses.append("entry_snapshot_id = ?")
+            parameters.append(entry_snapshot_id)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY entry_snapshot_id, elapsed_seconds"
+
+        with get_connection(self.database_path) as connection:
+            rows = connection.execute(query, tuple(parameters)).fetchall()
+
+        snapshots: list[ObservationSnapshot] = []
+        for row in rows:
+            try:
+                raw_reference = (
+                    json.loads(row["raw_reference_json"])
+                    if row["raw_reference_json"]
+                    else None
+                )
+            except (TypeError, ValueError):
+                raw_reference = None
+            bonding_curve_complete = row["bonding_curve_complete"]
+            snapshots.append(
+                ObservationSnapshot(
+                    entry_snapshot_id=row["entry_snapshot_id"],
+                    wallet_address=row["wallet_address"],
+                    token_mint=row["token_mint"],
+                    observed_at=_datetime_value(row["observed_at"]),
+                    target_at=_datetime_value(row["target_at"]),
+                    elapsed_seconds=row["elapsed_seconds"],
+                    price=_decimal_value(row["price"]),
+                    market_cap=_decimal_value(row["market_cap"]),
+                    market_cap_sol=_decimal_value(row["market_cap_sol"]),
+                    liquidity=_decimal_value(row["liquidity"]),
+                    liquidity_unit=row["liquidity_unit"],
+                    liquidity_sol=_decimal_value(row["liquidity_sol"]),
+                    price_sol=_decimal_value(row["price_sol"]),
+                    buy_volume=_decimal_value(row["buy_volume"]),
+                    sell_volume=_decimal_value(row["sell_volume"]),
+                    total_volume=_decimal_value(row["total_volume"]),
+                    net_flow=_decimal_value(row["net_flow"]),
+                    buy_count=row["buy_count"],
+                    sell_count=row["sell_count"],
+                    bonding_curve_complete=(
+                        bool(bonding_curve_complete)
+                        if bonding_curve_complete is not None
+                        else None
+                    ),
+                    virtual_sol_reserves=row["virtual_sol_reserves"],
+                    virtual_token_reserves=row["virtual_token_reserves"],
+                    source=row["source"] or "unknown",
+                    raw_reference=raw_reference,
+                )
+            )
+        return snapshots
+
+    def get_observation_durations(
+        self, wallet: str | None = None
+    ) -> dict[str, int]:
+        """Return planned observation window seconds keyed by entry signature."""
+        query = """
+            SELECT o.signature, o.started_at, o.ends_at
+            FROM observations o
+            JOIN entry_snapshots e
+              ON e.transaction_signature = o.signature
+        """
+        parameters: tuple[str, ...] = ()
+        if wallet is not None:
+            query += " WHERE e.wallet_address = ?"
+            parameters = (wallet,)
+        with get_connection(self.database_path) as connection:
+            rows = connection.execute(query, parameters).fetchall()
+
+        durations: dict[str, int] = {}
+        for row in rows:
+            started = _datetime_value(row["started_at"])
+            ends = _datetime_value(row["ends_at"])
+            if started is None or ends is None:
+                continue
+            durations[row["signature"]] = round((ends - started).total_seconds())
+        return durations

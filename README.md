@@ -167,6 +167,23 @@ already inside gross/net. The report also shows PnL before network fees, and
 excludes sells that have no recorded buy from realized PnL. Temporary
 associated-token-account rent is not included.
 
+## Post-entry performance
+
+Report how each bought token moved after entry:
+
+```bash
+python -m app.observation.performance
+python -m app.observation.performance --json
+python -m app.observation.performance --database data/memecoin_collector.db
+```
+
+Returns are measured from the wallet's all-in entry price
+(`token_price_sol_at_entry_gross`). The report shows final return, best and
+worst excursion (MFE/MAE), time to peak, max drawdown, checkpoint coverage,
+and per-horizon averages. Entries with no observation window (for example a
+historical backfill) are listed as not observed instead of being scored.
+Non-WSOL AMM pools have no SOL checkpoint price and are counted as unpriced.
+
 ## Tests
 
 Run the suite with the virtual environment:
@@ -176,8 +193,8 @@ Run the suite with the virtual environment:
 ```
 
 Tests cover transaction parsing, entry snapshots, on-chain curve decoding,
-observation scheduling, market-data lifecycle, PumpSwap pool state, and wallet
-performance.
+observation scheduling, market-data lifecycle, PumpSwap pool state, post-entry
+performance, and wallet performance.
 
 ## Layout
 
@@ -187,7 +204,7 @@ performance.
 | `app/config.py` | Environment-driven settings and program IDs |
 | `app/sources/` | Solana RPC/WebSocket, Pump.fun, and market-data providers |
 | `app/detection/` | Pump.fun instruction/log parsing and trade classification |
-| `app/observation/` | Post-entry checkpoint scheduling and capture |
+| `app/observation/` | Post-entry checkpoint scheduling, capture, and performance reporting |
 | `app/snapshots/` | Entry snapshot construction |
 | `app/database/` | SQLite connection, repositories, reset, and watch tools |
 | `app/models/` | Dataclasses for trades, tokens, wallets, and snapshots |
