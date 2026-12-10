@@ -420,6 +420,110 @@ def test_sell_uses_trade_event_for_gross_sell_and_net_wallet_proceeds():
     assert summary["tx_fee_sol"] == 0.000045
 
 
+def test_amm_non_wsol_buy_returns_quote_denominated_post_state():
+    wallet = "wallet123"
+    mint = "mint123"
+    quote = "quote-mint"
+    amm_program_id = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+    pool = "pool-account"
+    base_vault = "base-vault"
+    quote_vault = "quote-vault"
+    transaction = {
+        "meta": {
+            "logMessages": [
+                f"Program {amm_program_id} invoke [1]",
+                "Program log: Instruction: BuyExactQuoteIn",
+            ],
+            "innerInstructions": [
+                {
+                    "instructions": [
+                        {
+                            "parsed": {
+                                "type": "transferChecked",
+                                "info": {
+                                    "authority": wallet,
+                                    "source": "wsol-account",
+                                    "destination": "fee-account",
+                                    "mint": "So11111111111111111111111111111111111111112",
+                                    "tokenAmount": {
+                                        "amount": "100000000",
+                                        "decimals": 9,
+                                    },
+                                },
+                            }
+                        },
+                        {
+                            "programId": amm_program_id,
+                            "accounts": [
+                                pool,
+                                wallet,
+                                "global-config",
+                                mint,
+                                quote,
+                                "user-base",
+                                "user-quote",
+                                base_vault,
+                                quote_vault,
+                            ],
+                        },
+                    ]
+                }
+            ],
+            "postTokenBalances": [
+                {
+                    "owner": wallet,
+                    "mint": mint,
+                    "accountIndex": 1,
+                    "uiTokenAmount": {"amount": "350000", "decimals": 6},
+                },
+                {
+                    "owner": "pool-authority",
+                    "mint": mint,
+                    "accountIndex": 2,
+                    "uiTokenAmount": {
+                        "amount": str(1_000_000 * 10**6),
+                        "decimals": 6,
+                    },
+                },
+                {
+                    "owner": "pool-authority",
+                    "mint": quote,
+                    "accountIndex": 3,
+                    "uiTokenAmount": {"amount": "200000000", "decimals": 8},
+                },
+            ],
+            "preTokenBalances": [
+                {
+                    "owner": wallet,
+                    "mint": mint,
+                    "accountIndex": 1,
+                    "uiTokenAmount": {"amount": "100000", "decimals": 6},
+                }
+            ],
+        },
+        "message": {
+            "accountKeys": [
+                amm_program_id,
+                "wallet-token-account",
+                base_vault,
+                quote_vault,
+            ],
+            "instructions": [{"programId": amm_program_id}],
+        },
+    }
+
+    summary = get_trade_summary(transaction, wallet, signature="amm-non-wsol")
+
+    assert summary is not None
+    assert summary["program"] == "pump_amm"
+    assert summary["pool_address"] == pool
+    state = summary["post_trade_state"]
+    assert state["price_quote"] == Decimal("0.000002")
+    assert state["quote_mint"] == quote
+    assert state["liquidity_quote"] == Decimal("4")
+    assert "price_sol" not in state
+
+
 def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():
     wallet = "wallet123"
     mint = "mint123"

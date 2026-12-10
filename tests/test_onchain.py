@@ -186,20 +186,36 @@ AMM_BASE_VAULT = "ALNYooYjFUWESkTpeZKN6HU4heVQxbiiDfsy9kbFXC3a"
 AMM_QUOTE_VAULT = "Hc6Pcphy8VbTpJQJTMuYtk7Xtsx8XzkKfsu48V69XPwd"
 
 
-def build_pool_account(*, quote_mint: str = WSOL_MINT) -> bytes:
+def build_pool_account(
+    *, quote_mint: str = WSOL_MINT, virtual_quote_reserves: int = 0
+) -> bytes:
     data = bytearray(301)
     data[:8] = POOL_DISCRIMINATOR
     data[43:75] = base58_decode(AMM_BASE_MINT)
     data[75:107] = base58_decode(quote_mint)
     data[139:171] = base58_decode(AMM_BASE_VAULT)
     data[171:203] = base58_decode(AMM_QUOTE_VAULT)
+    struct.pack_into("<q", data, 245, virtual_quote_reserves)
     return bytes(data)
 
 
 class _AmmClient:
-    def __init__(self, *, quote_mint: str = WSOL_MINT):
-        self.pool_data = build_pool_account(quote_mint=quote_mint)
+    def __init__(
+        self,
+        *,
+        quote_mint: str = WSOL_MINT,
+        quote_decimals: int = 9,
+        quote_amount: str = "2000000000",
+        virtual_quote_reserves: int = 0,
+    ):
+        self.pool_data = build_pool_account(
+            quote_mint=quote_mint,
+            virtual_quote_reserves=virtual_quote_reserves,
+        )
         self.mint_supply = 1_000_000_000 * 10**6
+        self.quote_mint = quote_mint
+        self.quote_decimals = quote_decimals
+        self.quote_amount = quote_amount
 
     async def post(self, url, json, timeout):
         method = json["method"]
@@ -263,10 +279,10 @@ class _AmmClient:
                             "data": {
                                 "parsed": {
                                     "info": {
-                                        "mint": WSOL_MINT,
+                                        "mint": self.quote_mint,
                                         "tokenAmount": {
-                                            "amount": "2000000000",
-                                            "decimals": 9,
+                                            "amount": self.quote_amount,
+                                            "decimals": self.quote_decimals,
                                         },
                                     }
                                 }
@@ -297,19 +313,51 @@ def test_amm_pool_state_uses_vault_reserves():
     assert source._selected_pools[AMM_BASE_MINT] == AMM_POOL
 
 
-def test_amm_pool_state_rejects_non_wsol_quote():
+def test_amm_pool_state_prices_non_wsol_quote_in_quote_units():
+    quote_mint = "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh"
     source = OnChainTokenStateSource()
 
     state = asyncio.run(
         source.get_state(
             AMM_BASE_MINT,
             _AmmClient(
-                quote_mint="3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh"
+                quote_mint=quote_mint,
+                quote_decimals=8,
+                quote_amount="200000000",
             ),
             [],
             pool_address=AMM_POOL,
         )
     )
 
-    assert state is None
-    assert AMM_BASE_MINT not in source._selected_pools
+    assert state is not None
+    assert state["price_quote"] == Decimal("0.000002")
+    assert state["quote_mint"] == quote_mint
+    assert state["liquidity_quote"] == Decimal("4")
+    assert "price_sol" not in state
+    assert state["token_total_supply_ui"] == Decimal("1000000000")
+    assert "market_cap_sol" not in state
+    assert source._selected_pools[AMM_BASE_MINT] == AMM_POOL
+
+
+def test_amm_pool_state_applies_virtual_quote_reserves():
+    source = OnChainTokenStateSource()
+
+    state = asyncio.run(
+        source.get_state(
+            AMM_BASE_MINT,
+            _AmmClient(
+                quote_mint="3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
+                quote_decimals=8,
+                quote_amount="200000000",
+                virtual_quote_reserves=100000000,
+            ),
+            [],
+            pool_address=AMM_POOL,
+        )
+    )
+
+    assert state is not None
+    assert state["effective_quote_reserves"] == Decimal("3")
+    assert state["price_quote"] == Decimal("0.000003")
+    assert state["liquidity_quote"] == Decimal("6")

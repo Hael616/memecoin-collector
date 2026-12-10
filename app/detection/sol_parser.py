@@ -527,10 +527,7 @@ def get_trade_summary(
         pool_accounts = find_amm_pool_accounts(
             transaction, trade["token_mint"]
         )
-        if (
-            pool_accounts is not None
-            and pool_accounts["quote_mint"] == WSOL_MINT
-        ):
+        if pool_accounts is not None:
             pool_address = pool_accounts["pool"]
             post_trade_state = amm_post_trade_state(
                 transaction, pool_accounts

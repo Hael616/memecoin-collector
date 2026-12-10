@@ -26,11 +26,13 @@ provider:
 
 - `price_sol` — SOL per UI token. On the bonding curve this is
   `virtual_sol_reserves / virtual_token_reserves`; on PumpSwap it is
-  `quote_vault / base_vault`. SOL (9) and token (mint account) decimals are
-  applied first.
+  `effective_quote_reserves / base_vault`, where effective quote reserves are
+  the quote vault plus PumpSwap's signed `virtual_quote_reserves`. For
+  non-WSOL quotes the quote asset is converted to SOL using its deepest WSOL
+  market.
 - `market_cap_sol` — `token_total_supply_ui * price_sol`.
-- `liquidity_sol` — `2 *` the SOL side reserves (virtual SOL on the curve,
-  quote vault on PumpSwap).
+- `liquidity_sol` — `2 *` the effective SOL-side reserves (virtual SOL on the
+  curve, effective quote reserves on PumpSwap).
 - `token_price_sol_at_entry` — the wallet's curve fill:
   `sol_spent / token_amount`.
 - `token_price_sol_at_entry_gross` — the all-in fill including Pump.fun fees:
@@ -38,8 +40,9 @@ provider:
 
 Entry snapshots use the transaction itself for the exact post-trade state:
 Pump.fun's `TradeEvent` on the bonding curve, and the PumpSwap pool vault
-balances for AMM buys. This avoids comparing the fill to a snapshot read
-seconds later, after other trades have moved the price.
+balances plus the pool's virtual quote reserves for AMM buys. This avoids
+comparing the fill to a snapshot read seconds later, after other trades have
+moved the price.
 
 Pump.fun trade rows keep three SOL bases:
 
@@ -221,9 +224,9 @@ performance, and wallet performance.
 
 - Watches one wallet at a time.
 - Supports Pump.fun and Pump AMM (PumpSwap) trades only.
-- PumpSwap SOL pricing requires a WSOL-quoted pool. For token/token pools the
-  wallet's SOL execution price is still recorded, but post-trade pool price and
-  market cap cannot be derived from reserves alone.
+- PumpSwap pools quoted in a non-SOL asset need an external quote/SOL rate:
+  the quote asset's deepest WSOL pair is used, with a USD/SOL fallback. The
+  pool price and reserves themselves remain on-chain.
 - Rows written before the gross/fee/net accounting migration cannot recover the
   buy-side fee; the report falls back to the curve amount and marks those
   estimates as such.

@@ -165,11 +165,7 @@ class OnChainTokenStateSource:
         if not encoded:
             return None
         pool = decode_amm_pool(base64.b64decode(encoded))
-        if (
-            pool is None
-            or pool["base_mint"] != mint
-            or pool["quote_mint"] != WSOL_MINT
-        ):
+        if pool is None or pool["base_mint"] != mint:
             return None
 
         vaults = await self._get_multiple_accounts(
@@ -178,7 +174,7 @@ class OnChainTokenStateSource:
         if not vaults or len(vaults) < 2:
             return None
         base = self._token_account_amount(vaults[0], mint)
-        quote = self._token_account_amount(vaults[1], WSOL_MINT)
+        quote = self._token_account_amount(vaults[1], pool["quote_mint"])
         if base is None or quote is None:
             return None
 
@@ -189,13 +185,24 @@ class OnChainTokenStateSource:
         if base_reserves <= 0 or quote_reserves <= 0:
             return None
 
-        price_sol = quote_reserves / base_reserves
+        virtual_quote_reserves = Decimal(
+            pool.get("virtual_quote_reserves", 0)
+        ) / (Decimal(10) ** quote_decimals)
+        effective_quote_reserves = quote_reserves + virtual_quote_reserves
+        if effective_quote_reserves <= 0:
+            return None
+
+        price_quote = effective_quote_reserves / base_reserves
         state: dict[str, Any] = {
             "token_decimals": base_decimals,
-            "price_sol": price_sol,
-            "liquidity_sol": quote_reserves * 2,
+            "price_quote": price_quote,
+            "quote_mint": pool["quote_mint"],
             "base_reserves": base_reserves,
             "quote_reserves": quote_reserves,
+            "effective_quote_reserves": effective_quote_reserves,
+            "virtual_quote_reserves": pool.get("virtual_quote_reserves", 0),
+            "virtual_quote_reserves_ui": virtual_quote_reserves,
+            "liquidity_quote": effective_quote_reserves * 2,
             "amm_pool": pool_address,
             "source": "solana",
             "raw_reference": {
@@ -211,7 +218,13 @@ class OnChainTokenStateSource:
             )
             state["token_total_supply"] = metadata["supply"]
             state["token_total_supply_ui"] = total_supply_ui
-            state["market_cap_sol"] = total_supply_ui * price_sol
+        if pool["quote_mint"] == WSOL_MINT:
+            state["price_sol"] = price_quote
+            state["liquidity_sol"] = effective_quote_reserves * 2
+            if metadata is not None:
+                state["market_cap_sol"] = (
+                    state["token_total_supply_ui"] * price_quote
+                )
 
         self._selected_pools[mint] = pool_address
         return state

@@ -13,10 +13,14 @@ from app.config import (
     ONCHAIN_STATE_REFRESH_SECONDS,
     SUPPLEMENTARY_MISSING_RETRY_SECONDS,
     SUPPLEMENTARY_STATE_REFRESH_SECONDS,
+    WSOL_MINT,
 )
+from app.detection.amm_parser import apply_quote_price_sol
 from app.sources.onchain import OnChainTokenStateSource
 
 DEXSCREENER_TOKEN_URL = "https://api.dexscreener.com/token-pairs/v1/solana/{}"
+USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -51,13 +55,20 @@ class DexScreenerSource:
         )
         liquidity = pair.get("liquidity", {})
         volume = pair.get("volume", {})
+        price_usd = _positive_decimal(pair.get("priceUsd"))
+        price_native = _positive_decimal(pair.get("priceNative"))
+        quote_address = (pair.get("quoteToken") or {}).get("address")
+        quote_price_usd = (
+            price_usd / price_native
+            if price_usd is not None and price_native is not None
+            else None
+        )
         return {
-            "price": _positive_decimal(pair.get("priceUsd")),
+            "price": price_usd,
+            "quote_price_usd": quote_price_usd,
+            # Only meaningful when the pair is actually quoted in SOL.
             "sol_price_usd": (
-                _positive_decimal(pair.get("priceUsd"))
-                / _positive_decimal(pair.get("priceNative"))
-                if _positive_decimal(pair.get("priceNative"))
-                else None
+                quote_price_usd if quote_address == WSOL_MINT else None
             ),
             "market_cap": _positive_decimal(pair.get("marketCap") or pair.get("fdv")),
             "liquidity": _positive_decimal(liquidity.get("usd")),
@@ -69,6 +80,109 @@ class DexScreenerSource:
                 "url": pair.get("url"),
             },
         }
+
+
+class QuotePriceSource:
+    """Resolve an arbitrary pool quote asset into SOL.
+
+    PumpSwap pools can be quoted in WBTC or another token. The pool's own
+    reserves give a quote-denominated price; this source converts that quote
+    asset to SOL using its deepest WSOL pair, with a USD fallback.
+    """
+
+    def __init__(self, ttl_seconds: float = 60.0):
+        self._ttl = ttl_seconds
+        self._cache: dict[str, tuple[float, Decimal | None]] = {}
+        self._sol_usd: tuple[float, Decimal | None] | None = None
+
+    async def _pairs(
+        self, mint: str, client: httpx.AsyncClient
+    ) -> list[dict[str, Any]]:
+        response = await client.get(
+            DEXSCREENER_TOKEN_URL.format(mint), timeout=10.0
+        )
+        response.raise_for_status()
+        pairs = response.json()
+        return pairs if isinstance(pairs, list) else []
+
+    async def get_sol_usd(self, client: httpx.AsyncClient) -> Decimal | None:
+        now = asyncio.get_running_loop().time()
+        if self._sol_usd is not None and now - self._sol_usd[0] < self._ttl:
+            return self._sol_usd[1]
+
+        try:
+            pairs = await self._pairs(WSOL_MINT, client)
+        except (httpx.HTTPError, ValueError, json.JSONDecodeError):
+            return self._sol_usd[1] if self._sol_usd is not None else None
+
+        best: tuple[float, Decimal] | None = None
+        for pair in pairs:
+            quote = (pair.get("quoteToken") or {}).get("address")
+            if quote not in (USDC_MINT, USDT_MINT):
+                continue
+            price = _positive_decimal(pair.get("priceUsd"))
+            if price is None:
+                continue
+            liquidity = float(
+                (pair.get("liquidity") or {}).get("usd") or 0
+            )
+            if best is None or liquidity > best[0]:
+                best = (liquidity, price)
+
+        value = best[1] if best is not None else None
+        self._sol_usd = (now, value)
+        return value
+
+    async def get_price_sol(
+        self, quote_mint: str, client: httpx.AsyncClient
+    ) -> Decimal | None:
+        """SOL per one UI unit of `quote_mint`."""
+        if quote_mint == WSOL_MINT:
+            return Decimal(1)
+
+        now = asyncio.get_running_loop().time()
+        cached = self._cache.get(quote_mint)
+        if cached is not None and now - cached[0] < self._ttl:
+            return cached[1]
+
+        try:
+            pairs = await self._pairs(quote_mint, client)
+        except (httpx.HTTPError, ValueError, json.JSONDecodeError):
+            return cached[1] if cached is not None else None
+
+        direct: list[tuple[float, Decimal]] = []
+        for pair in pairs:
+            quote = (pair.get("quoteToken") or {}).get("address")
+            if quote != WSOL_MINT:
+                continue
+            price = _positive_decimal(pair.get("priceNative"))
+            if price is None:
+                continue
+            liquidity = float(
+                (pair.get("liquidity") or {}).get("usd") or 0
+            )
+            direct.append((liquidity, price))
+
+        if direct:
+            value = max(direct, key=lambda item: item[0])[1]
+        else:
+            usd: Decimal | None = None
+            best_liquidity = -1.0
+            for pair in pairs:
+                price = _positive_decimal(pair.get("priceUsd"))
+                if price is None:
+                    continue
+                liquidity = float(
+                    (pair.get("liquidity") or {}).get("usd") or 0
+                )
+                if liquidity > best_liquidity:
+                    best_liquidity = liquidity
+                    usd = price
+            sol_usd = await self.get_sol_usd(client)
+            value = usd / sol_usd if usd is not None and sol_usd else None
+
+        self._cache[quote_mint] = (now, value)
+        return value
 
 
 class BitquerySource:
@@ -173,10 +287,12 @@ class MarketDataLayer:
         bitquery: BitquerySource | None = None,
         dexscreener: DexScreenerSource | None = None,
         onchain: OnChainTokenStateSource | None = None,
+        quote_prices: QuotePriceSource | None = None,
     ):
         self.bitquery = bitquery or BitquerySource()
         self.dexscreener = dexscreener or DexScreenerSource()
         self.onchain = onchain or OnChainTokenStateSource()
+        self.quote_prices = quote_prices or QuotePriceSource()
         self._current: dict[str, dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._last_supplementary: dict[str, float] = {}
@@ -309,6 +425,25 @@ class MarketDataLayer:
                     current["source"] = supplementary.get("source", "unknown")
             self._last_supplementary[mint] = now
 
+        if (
+            current.get("price_sol") is None
+            and current.get("price_quote") is not None
+            and current.get("quote_mint")
+        ):
+            quote_price_sol = await self.quote_prices.get_price_sol(
+                current["quote_mint"], client
+            )
+            if quote_price_sol is not None:
+                current.update(
+                    apply_quote_price_sol(current, quote_price_sol)
+                )
+                sources = current.setdefault("sources", {})
+                sources["price_sol"] = "solana_pool+quote_sol"
+                if current.get("liquidity_sol") is not None:
+                    sources["liquidity_sol"] = "solana_pool+quote_sol"
+                if current.get("market_cap_sol") is not None:
+                    sources["market_cap_sol"] = "solana_pool+quote_sol"
+
         if current.get("sol_price_usd") is not None:
             if current.get("price") is None and current.get("price_sol") is not None:
                 current["price"] = current["price_sol"] * current["sol_price_usd"]
@@ -369,6 +504,11 @@ class MarketDataLayer:
 
     def get_current_state(self, mint: str) -> dict[str, Any]:
         return dict(self._current.get(mint, {}))
+
+    async def get_quote_price_sol(
+        self, quote_mint: str, client: httpx.AsyncClient
+    ) -> Decimal | None:
+        return await self.quote_prices.get_price_sol(quote_mint, client)
 
     async def stop_tracking(self, mint: str) -> None:
         task = self._tasks.pop(mint, None)

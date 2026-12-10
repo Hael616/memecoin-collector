@@ -17,6 +17,10 @@ from app.config import (
     WALLET_ADDRESS,
 )
 from app.database.repositories import TradeRepository
+from app.detection.amm_parser import (
+    apply_quote_price_sol,
+    apply_virtual_quote_reserves,
+)
 from app.detection.sol_parser import get_trade_summary
 from app.models.trade import Trade
 from app.observation.tracker import observe_entry
@@ -135,6 +139,26 @@ async def process_signature(
         try:
             entry_state = market_data.get_current_state(trade.mint)
             post_trade_state = summary.get("post_trade_state")
+            if post_trade_state is not None:
+                virtual_quote_reserves = entry_state.get(
+                    "virtual_quote_reserves_ui"
+                )
+                if virtual_quote_reserves is not None:
+                    post_trade_state = apply_virtual_quote_reserves(
+                        post_trade_state, virtual_quote_reserves
+                    )
+            if (
+                post_trade_state is not None
+                and post_trade_state.get("price_sol") is None
+                and post_trade_state.get("price_quote") is not None
+                and post_trade_state.get("quote_mint")
+            ):
+                quote_price_sol = await market_data.get_quote_price_sol(
+                    post_trade_state["quote_mint"], http_client
+                )
+                post_trade_state = apply_quote_price_sol(
+                    post_trade_state, quote_price_sol
+                )
             if post_trade_state:
                 token_supply = entry_state.get("token_total_supply_ui")
                 if token_supply is None:

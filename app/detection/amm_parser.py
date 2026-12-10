@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import struct
 from decimal import Decimal
 from typing import Any
 
@@ -14,20 +15,23 @@ _BASE_MINT_OFFSET = 43
 _QUOTE_MINT_OFFSET = 75
 _BASE_VAULT_OFFSET = 139
 _QUOTE_VAULT_OFFSET = 171
+_VIRTUAL_QUOTE_RESERVES_OFFSET = 245
 _MIN_POOL_SIZE = _QUOTE_VAULT_OFFSET + 32
 
-LAMPORTS_PER_SOL = Decimal("1000000000")
 
+def decode_amm_pool(data: bytes) -> dict[str, Any] | None:
+    """Decode the addresses and fee adjustment needed to price a pool.
 
-def decode_amm_pool(data: bytes) -> dict[str, str] | None:
-    """Decode the addresses needed to price a PumpSwap pool.
-
-    Only the stable prefix of the account is read: base/quote mints and the
-    two pool vaults. Newer layouts append fields after `coin_creator`, so the
-    account can be longer than the IDL's original 287 bytes.
+    Only the stable prefix of the account is read. Newer layouts append fields
+    after `coin_creator`, so the account can be longer than the original IDL.
     """
     if len(data) < _MIN_POOL_SIZE or data[:8] != POOL_DISCRIMINATOR:
         return None
+    virtual_quote_reserves = 0
+    if len(data) >= _VIRTUAL_QUOTE_RESERVES_OFFSET + 16:
+        virtual_quote_reserves = struct.unpack_from(
+            "<q", data, _VIRTUAL_QUOTE_RESERVES_OFFSET
+        )[0]
     return {
         "base_mint": base58_encode(
             data[_BASE_MINT_OFFSET : _BASE_MINT_OFFSET + 32]
@@ -41,6 +45,7 @@ def decode_amm_pool(data: bytes) -> dict[str, str] | None:
         "quote_vault": base58_encode(
             data[_QUOTE_VAULT_OFFSET : _QUOTE_VAULT_OFFSET + 32]
         ),
+        "virtual_quote_reserves": virtual_quote_reserves,
     }
 
 
@@ -145,12 +150,10 @@ def amm_post_trade_state(
 ) -> dict[str, Any] | None:
     """Price a PumpSwap pool from the transaction's own post-trade balances.
 
-    Only WSOL-quoted pools have a SOL price. Token/token pools still trade, but
-    their reserves cannot be converted to SOL without an extra quote price.
+    The pool price is always expressed in the pool's quote asset. WSOL-quoted
+    pools additionally get a direct SOL price; for other quote assets the
+    caller converts with a quote/SOL rate.
     """
-    if pool_accounts.get("quote_mint") != WSOL_MINT:
-        return None
-
     amounts = _post_token_amounts(transaction)
     base_entry = amounts.get(pool_accounts["base_vault"])
     quote_entry = amounts.get(pool_accounts["quote_vault"])
@@ -159,19 +162,80 @@ def amm_post_trade_state(
 
     base_raw, base_decimals = base_entry
     quote_raw, quote_decimals = quote_entry
-    if base_raw <= 0 or quote_decimals != 9:
+    if base_raw <= 0:
         return None
 
     base_reserves = Decimal(base_raw) / (Decimal(10) ** base_decimals)
-    quote_reserves = Decimal(quote_raw) / LAMPORTS_PER_SOL
-    if base_reserves <= 0:
+    quote_reserves = Decimal(quote_raw) / (Decimal(10) ** quote_decimals)
+    if base_reserves <= 0 or quote_reserves <= 0:
         return None
 
-    price_sol = quote_reserves / base_reserves
-    return {
-        "price_sol": price_sol,
-        "liquidity_sol": quote_reserves * 2,
+    price_quote = quote_reserves / base_reserves
+    state: dict[str, Any] = {
+        "price_quote": price_quote,
+        "quote_mint": pool_accounts["quote_mint"],
         "base_reserves": base_reserves,
         "quote_reserves": quote_reserves,
+        "liquidity_quote": quote_reserves * 2,
         "amm_pool": pool_accounts["pool"],
     }
+    if pool_accounts["quote_mint"] == WSOL_MINT:
+        state["price_sol"] = price_quote
+        state["liquidity_sol"] = quote_reserves * 2
+    return state
+
+
+def apply_virtual_quote_reserves(
+    state: dict[str, Any], virtual_quote_reserves: Decimal | None
+) -> dict[str, Any]:
+    """Apply PumpSwap's signed fee adjustment to quote reserves.
+
+    Effective quote reserves are `quote_vault + virtual_quote_reserves`. The
+    adjustment can be negative (fees waiting to be swept).
+    """
+    if (
+        virtual_quote_reserves is None
+        or state.get("quote_reserves") is None
+        or state.get("base_reserves") is None
+    ):
+        return state
+    base_reserves = state["base_reserves"]
+    effective = state["quote_reserves"] + virtual_quote_reserves
+    if base_reserves <= 0 or effective <= 0:
+        converted = dict(state)
+        converted["price_quote"] = None
+        return converted
+
+    converted = dict(state)
+    converted["virtual_quote_reserves_ui"] = virtual_quote_reserves
+    converted["effective_quote_reserves"] = effective
+    converted["price_quote"] = effective / base_reserves
+    converted["liquidity_quote"] = effective * 2
+    if state.get("quote_mint") == WSOL_MINT:
+        converted["price_sol"] = converted["price_quote"]
+        converted["liquidity_sol"] = effective * 2
+    return converted
+
+
+def apply_quote_price_sol(
+    state: dict[str, Any], quote_price_sol: Decimal | None
+) -> dict[str, Any]:
+    """Convert a quote-denominated pool state into SOL terms."""
+    if quote_price_sol is None:
+        return state
+    price_quote = state.get("price_quote")
+    if price_quote is None:
+        return state
+
+    converted = dict(state)
+    price_sol = price_quote * quote_price_sol
+    converted["price_sol"] = price_sol
+    quote_reserves = state.get(
+        "effective_quote_reserves", state.get("quote_reserves")
+    )
+    if quote_reserves is not None:
+        converted["liquidity_sol"] = quote_reserves * 2 * quote_price_sol
+    supply = state.get("token_total_supply_ui")
+    if supply is not None:
+        converted["market_cap_sol"] = supply * price_sol
+    return converted

@@ -33,11 +33,26 @@ class FakeBitquery:
         return None
 
 
-def make_layer(state: dict | None = None) -> MarketDataLayer:
+class FakeQuotePrices:
+    def __init__(self, price=Decimal("800")):
+        self.price = price
+        self.calls: list[str] = []
+
+    async def get_price_sol(self, quote_mint, client):
+        self.calls.append(quote_mint)
+        return self.price
+
+
+def make_layer(
+    state: dict | None = None,
+    *,
+    quote_prices: FakeQuotePrices | None = None,
+) -> MarketDataLayer:
     return MarketDataLayer(
         onchain=FakeOnChain(state),
         dexscreener=FakeDexScreener(),
         bitquery=FakeBitquery(),
+        quote_prices=quote_prices or FakeQuotePrices(),
     )
 
 
@@ -124,5 +139,35 @@ def test_amm_pool_address_is_passed_to_onchain_reads_and_cleared():
 
         assert layer._pool_addresses == {}
         assert layer.get_current_state("mint") == {}
+
+    asyncio.run(scenario())
+
+
+def test_non_wsol_pool_state_is_converted_to_sol():
+    async def scenario():
+        quote_prices = FakeQuotePrices(Decimal("800"))
+        layer = make_layer(
+            {
+                "price_quote": Decimal("0.000002"),
+                "quote_mint": "quote-token",
+                "quote_reserves": Decimal("2"),
+                "token_total_supply_ui": Decimal("1000000000"),
+                "source": "solana",
+            },
+            quote_prices=quote_prices,
+        )
+        async with httpx.AsyncClient() as client:
+            await layer.start_tracking(
+                "mint", client, [], pool_address="pool-address"
+            )
+            state = layer.get_current_state("mint")
+
+            assert state["price_sol"] == Decimal("0.0016")
+            assert state["liquidity_sol"] == Decimal("3200")
+            assert state["market_cap_sol"] == Decimal("1600000")
+            assert state["sources"]["price_sol"] == "solana_pool+quote_sol"
+            assert quote_prices.calls[0] == "quote-token"
+
+            await layer.stop_tracking("mint")
 
     asyncio.run(scenario())
