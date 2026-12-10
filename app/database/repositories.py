@@ -449,3 +449,46 @@ class TradeRepository:
                 ),
             )
             return cursor.rowcount == 1
+
+    def get_trades(self, wallet: str | None = None) -> list[Trade]:
+        """Return trades ordered by time, optionally filtered to one wallet."""
+        query = """
+            SELECT signature, timestamp, wallet, side, mint, sol_amount,
+                   token_amount, program, latency_json, token_decimals,
+                   gross_sol, fee_sol, net_sol, tx_fee_sol
+            FROM trades
+        """
+        parameters: tuple[str, ...] = ()
+        if wallet is not None:
+            query += " WHERE wallet = ?"
+            parameters = (wallet,)
+        query += " ORDER BY timestamp, signature"
+
+        with get_connection(self.database_path) as connection:
+            rows = connection.execute(query, parameters).fetchall()
+
+        trades: list[Trade] = []
+        for row in rows:
+            try:
+                latency_ms = json.loads(row["latency_json"])
+            except (TypeError, ValueError):
+                latency_ms = {}
+            trades.append(
+                Trade(
+                    signature=row["signature"],
+                    timestamp=row["timestamp"],
+                    wallet=row["wallet"],
+                    side=row["side"],
+                    mint=row["mint"],
+                    sol_amount=float(row["sol_amount"]),
+                    token_amount=float(row["token_amount"]),
+                    program=row["program"],
+                    latency_ms=latency_ms,
+                    token_decimals=row["token_decimals"],
+                    gross_sol=row["gross_sol"],
+                    fee_sol=row["fee_sol"],
+                    net_sol=row["net_sol"],
+                    tx_fee_sol=row["tx_fee_sol"],
+                )
+            )
+        return trades

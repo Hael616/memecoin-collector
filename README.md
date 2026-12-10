@@ -148,6 +148,22 @@ python -m app.database.reset --yes  # skip the prompt
 
 The `data/` directory and SQLite files are gitignored.
 
+## Wallet performance report
+
+Report all-in realized performance from the stored trades:
+
+```bash
+python -m app.analytics.wallet_stats
+python -m app.analytics.wallet_stats --json
+python -m app.analytics.wallet_stats --database data/memecoin_collector.db
+```
+
+Buys are costed at `gross_sol` plus the Solana network fee; sells return
+`net_sol` minus the Solana network fee. Pump.fun protocol and creator fees are
+already inside gross/net. The report also shows PnL before network fees, and
+excludes sells that have no recorded buy from realized PnL. Temporary
+associated-token-account rent is not included.
+
 ## Tests
 
 Run the suite with the virtual environment:
@@ -156,8 +172,8 @@ Run the suite with the virtual environment:
 .venv/bin/python -m pytest -q
 ```
 
-Tests cover transaction parsing, entry snapshots, on-chain curve decoding, and
-observation scheduling.
+Tests cover transaction parsing, entry snapshots, on-chain curve decoding,
+observation scheduling, market-data lifecycle, and wallet performance.
 
 ## Layout
 
@@ -171,13 +187,14 @@ observation scheduling.
 | `app/snapshots/` | Entry snapshot construction |
 | `app/database/` | SQLite connection, repositories, reset, and watch tools |
 | `app/models/` | Dataclasses for trades, tokens, wallets, and snapshots |
-| `app/analytics/` | Reserved for wallet and outcome analytics (not implemented yet) |
-| `tests/` | Parser, snapshot, and observation tests |
+| `app/analytics/` | All-in wallet trading performance and reporting CLI |
+| `tests/` | Parser, snapshot, observation, market-data, and analytics tests |
 
 ## Current limitations
 
 - Watches one wallet at a time.
 - Supports Pump.fun and Pump AMM trades only.
-- Analytics/reporting is not implemented yet; `app/analytics/wallet_stats.py` is
-  a placeholder.
+- Rows written before the gross/fee/net accounting migration cannot recover the
+  buy-side fee; the report falls back to the curve amount and marks those
+  estimates as such.
 - Logging uses `print`; there is no structured logging or metrics yet.

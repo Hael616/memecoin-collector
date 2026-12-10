@@ -308,7 +308,7 @@ async def monitor_wallet():
 
                 print("Subscription response:")
                 print(response)
-                print(f"Watching wallet: {WALLET_ADDRESS}")
+                print("Watching configured wallet")
                 rpc_slots = asyncio.Semaphore(4)
                 transaction_tasks: set[asyncio.Task] = set()
                 scheduled_signatures: set[str] = set()

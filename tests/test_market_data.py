@@ -1,0 +1,79 @@
+import asyncio
+from decimal import Decimal
+
+import httpx
+
+from app.sources.market_data import MarketDataLayer
+
+
+class FakeOnChain:
+    def __init__(self, state: dict | None = None):
+        self.state = state
+        self.forgotten: list[str] = []
+
+    async def get_state(self, mint, client, account_candidates):
+        return self.state
+
+    def forget(self, mint: str) -> None:
+        self.forgotten.append(mint)
+
+
+class FakeDexScreener:
+    async def get_state(self, mint, client):
+        return None
+
+
+class FakeBitquery:
+    async def get_state(self, mint, client, pair_address=None):
+        return None
+
+
+def make_layer(state: dict | None = None) -> MarketDataLayer:
+    return MarketDataLayer(
+        onchain=FakeOnChain(state),
+        dexscreener=FakeDexScreener(),
+        bitquery=FakeBitquery(),
+    )
+
+
+def test_start_tracking_is_idempotent_for_repeated_buys():
+    async def scenario():
+        layer = make_layer()
+        async with httpx.AsyncClient() as client:
+            await layer.start_tracking("mint", client, [])
+            first_task = layer._tasks["mint"]
+
+            await layer.start_tracking("mint", client, [])
+            second_task = layer._tasks["mint"]
+
+            assert first_task is second_task
+            assert len(layer._tasks) == 1
+
+            await layer.stop_tracking("mint")
+
+        assert layer._tasks == {}
+        assert layer.onchain.forgotten == ["mint"]
+
+    asyncio.run(scenario())
+
+
+def test_refresh_keeps_onchain_values_and_stop_clears_state():
+    async def scenario():
+        layer = make_layer(
+            {
+                "price_sol": Decimal("0.5"),
+                "liquidity_sol": Decimal("10"),
+                "source": "solana",
+            }
+        )
+        async with httpx.AsyncClient() as client:
+            await layer.start_tracking("mint", client, [])
+            current = layer.get_current_state("mint")
+            assert current["price_sol"] == Decimal("0.5")
+            assert current["liquidity_sol"] == Decimal("10")
+
+            await layer.stop_tracking("mint")
+
+        assert layer.get_current_state("mint") == {}
+
+    asyncio.run(scenario())

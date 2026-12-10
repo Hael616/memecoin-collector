@@ -103,3 +103,49 @@ def test_observation_failure_is_recorded_and_schedule_continues(tmp_path: Path):
     assert rows[0][1] == "error"
     assert "provider unavailable" in rows[0][2]
     assert rows[1][1] == "test"
+
+
+def test_observation_without_transaction_time_does_not_start(tmp_path: Path):
+    repository = TradeRepository(str(tmp_path / "collector.db"))
+    trade = Trade(
+        signature="no-time",
+        timestamp=None,
+        wallet="wallet",
+        side="buy",
+        mint="mint",
+        sol_amount=1.0,
+        token_amount=100.0,
+    )
+    repository.save_trade(trade)
+    entry = EntrySnapshot.from_trade(
+        trade,
+        observed_at=datetime(2024, 3, 9, 16, 0, 1, tzinfo=timezone.utc),
+    )
+    assert entry.transaction_time is None
+    calls = 0
+
+    async def fake_sleep(_seconds):
+        raise AssertionError("should not sleep without an entry time")
+
+    async def collect_state(_entry):
+        nonlocal calls
+        calls += 1
+        return {}
+
+    asyncio.run(
+        observe_entry(
+            entry,
+            repository,
+            collect_state,
+            intervals=(10,),
+            sleep=fake_sleep,
+        )
+    )
+
+    with get_connection(str(tmp_path / "collector.db")) as connection:
+        count = connection.execute(
+            "SELECT COUNT(*) FROM observations"
+        ).fetchone()[0]
+
+    assert count == 0
+    assert calls == 0

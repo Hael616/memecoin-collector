@@ -27,6 +27,16 @@ async def observe_entry(
     Records both target and actual capture times for scheduling accuracy analysis.
     Aggregates observed trade activity (volumes and counts) from raw events.
     """
+    # Entry is the T+0 reference point
+    # Use transaction_time (blockTime) as the anchor, not observed_at
+    # This ensures activity windows include the entry trade itself
+    if entry_snapshot.transaction_time is None:
+        print(
+            "[OBSERVATION] Cannot start observation: "
+            "entry_snapshot.transaction_time is None"
+        )
+        return
+
     repository.start_observation(
         Trade(
             signature=entry_snapshot.transaction_signature,
@@ -39,14 +49,7 @@ async def observe_entry(
         ),
         intervals[-1] if intervals else 0,
     )
-    
-    # Entry is the T+0 reference point
-    # Use transaction_time (blockTime) as the anchor, not observed_at
-    # This ensures activity windows include the entry trade itself
-    if entry_snapshot.transaction_time is None:
-        print(f"[OBSERVATION] Cannot start observation: entry_snapshot.transaction_time is None")
-        return
-    
+
     entry_time = entry_snapshot.transaction_time
     entry_timestamp = entry_time.timestamp()
     

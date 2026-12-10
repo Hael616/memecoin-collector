@@ -353,6 +353,9 @@ class MarketDataLayer:
         account_candidates: list[str],
     ) -> None:
         await self._refresh(mint, client, account_candidates)
+        existing = self._tasks.get(mint)
+        if existing is not None and not existing.done():
+            return
         task = asyncio.create_task(self._run(mint, client, account_candidates))
         self._tasks[mint] = task
 
