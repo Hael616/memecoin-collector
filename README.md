@@ -213,7 +213,7 @@ Coverage:
 .venv/bin/python -m pytest -q --cov=app --cov-report=term-missing
 ```
 
-CI runs ruff and pytest with a 70% coverage floor on every push and pull
+CI runs ruff and pytest with a 75% coverage floor on every push and pull
 request.
 
 Tests cover transaction parsing, entry snapshots, on-chain curve decoding,

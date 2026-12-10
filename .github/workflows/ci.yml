@@ -23,4 +23,4 @@ jobs:
           pytest -q \
             --cov=app \
             --cov-report=term-missing \
-            --cov-fail-under=70
+            --cov-fail-under=75

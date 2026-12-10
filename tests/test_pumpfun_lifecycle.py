@@ -1,0 +1,452 @@
+import asyncio
+from decimal import Decimal
+
+import pytest
+
+from app.sources import pumpfun
+
+
+def make_transaction() -> dict:
+    return {
+        "slot": 123,
+        "blockTime": 1_710_000_000,
+        "message": {"accountKeys": ["account-a", {"pubkey": "account-b"}]},
+    }
+
+
+def make_summary(side: str = "buy", **overrides) -> dict:
+    summary = {
+        "signature": "sig",
+        "timestamp": 1_710_000_000,
+        "wallet": "wallet",
+        "side": side,
+        "mint": "mint",
+        "sol_amount": 0.009876542,
+        "gross_sol": 0.01,
+        "fee_sol": 0.000123458,
+        "net_sol": 0.009876542,
+        "tx_fee_sol": 0.000045,
+        "token_amount": 100.0,
+        "token_decimals": 6,
+        "program": "pump.fun",
+        "post_trade_state": None,
+        "pool_address": None,
+    }
+    summary.update(overrides)
+    return summary
+
+
+class FakeRepository:
+    def __init__(self):
+        self.trades = []
+        self.entries = []
+
+    def save_trade(self, trade):
+        self.trades.append(trade)
+
+    def save_entry_snapshot(self, entry):
+        self.entries.append(entry)
+
+    def has_trade(self, signature):
+        return False
+
+
+class FakeOnChain:
+    def __init__(self, metadata=None):
+        self.metadata = metadata
+        self.calls = []
+
+    async def get_mint_metadata(self, mint, client):
+        self.calls.append(mint)
+        return self.metadata
+
+
+class FakeMarketData:
+    def __init__(
+        self,
+        state=None,
+        *,
+        quote_price=Decimal("800"),
+        metadata=None,
+        fail_state=False,
+    ):
+        self.state = state or {}
+        self.quote_price = quote_price
+        self.fail_state = fail_state
+        self.started = []
+        self.stopped = []
+        self.quote_calls = []
+        self.onchain = FakeOnChain(metadata)
+
+    async def start_tracking(
+        self, mint, client, account_candidates, *, pool_address=None
+    ):
+        self.started.append((mint, account_candidates, pool_address))
+
+    async def stop_tracking(self, mint):
+        self.stopped.append(mint)
+
+    def get_current_state(self, mint):
+        if self.fail_state:
+            raise RuntimeError("state unavailable")
+        return dict(self.state)
+
+    async def get_quote_price_sol(self, quote_mint, client):
+        self.quote_calls.append(quote_mint)
+        return self.quote_price
+
+
+async def run_process(
+    monkeypatch,
+    *,
+    summary,
+    transaction=None,
+    repository=None,
+    market_data=None,
+    observation_tasks=None,
+    active_observations=None,
+):
+    transaction = transaction or make_transaction()
+    repository = repository or FakeRepository()
+    market_data = market_data or FakeMarketData()
+    observation_tasks = observation_tasks if observation_tasks is not None else set()
+    active_observations = (
+        active_observations if active_observations is not None else {}
+    )
+
+    async def fake_get_transaction(signature, client):
+        return transaction, 1
+
+    def fake_summary(transaction, wallet_address, signature=None):
+        return summary
+
+    monkeypatch.setattr(
+        pumpfun, "get_transaction_with_retries", fake_get_transaction
+    )
+    monkeypatch.setattr(pumpfun, "get_trade_summary", fake_summary)
+
+    result = await pumpfun.process_signature(
+        "sig",
+        1_710_000_001.0,
+        0.0,
+        http_client=object(),
+        repository=repository,
+        market_data=market_data,
+        observation_tasks=observation_tasks,
+        active_observations=active_observations,
+        rpc_slots=asyncio.Semaphore(1),
+    )
+    return result, repository, market_data, observation_tasks, active_observations
+
+
+async def cancel_observations(active_observations):
+    tasks = [
+        task
+        for task_set in active_observations.values()
+        for task in task_set
+    ]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    await asyncio.sleep(0)
+
+
+def test_format_timestamp():
+    assert pumpfun.format_timestamp(None) == "unknown"
+    assert pumpfun.format_timestamp(0) == "1970-01-01 00:00:00 UTC"
+
+
+def test_contains_trade_log():
+    assert pumpfun.contains_trade_log(["Program log: Instruction: BuyV2"])
+    assert pumpfun.contains_trade_log(["Program log: Instruction: Sell"])
+    assert not pumpfun.contains_trade_log(["Program log: Instruction: Transfer"])
+    assert not pumpfun.contains_trade_log(None)
+
+
+def test_transaction_account_candidates_supports_both_shapes():
+    assert pumpfun.transaction_account_candidates(make_transaction()) == [
+        "account-a",
+        "account-b",
+    ]
+
+    nested = {
+        "transaction": {
+            "message": {
+                "accountKeys": ["account-c", {"pubkey": "account-d"}, {}]
+            }
+        }
+    }
+    assert pumpfun.transaction_account_candidates(nested) == [
+        "account-c",
+        "account-d",
+    ]
+
+
+def test_process_signature_returns_false_when_fetch_fails(monkeypatch):
+    async def fake_get_transaction(signature, client):
+        return None, 3
+
+    monkeypatch.setattr(
+        pumpfun, "get_transaction_with_retries", fake_get_transaction
+    )
+
+    async def scenario():
+        return await pumpfun.process_signature(
+            "sig",
+            0.0,
+            0.0,
+            http_client=object(),
+            repository=FakeRepository(),
+            market_data=FakeMarketData(),
+            observation_tasks=set(),
+            active_observations={},
+            rpc_slots=asyncio.Semaphore(1),
+        )
+
+    assert asyncio.run(scenario()) is False
+
+
+def test_process_signature_ignores_non_trades(monkeypatch):
+    async def scenario(summary):
+        result, repository, _, _, _ = await run_process(
+            monkeypatch, summary=summary
+        )
+        assert result is True
+        assert repository.trades == []
+        assert repository.entries == []
+
+    asyncio.run(scenario(None))
+    asyncio.run(scenario({"mint": None}))
+
+
+def test_process_signature_buy_saves_trade_and_entry(monkeypatch):
+    async def fake_observe(entry, repository, collect_state):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(pumpfun, "observe_entry", fake_observe)
+
+    summary = make_summary(
+        post_trade_state={
+            "price_sol": Decimal("0.0000001"),
+            "liquidity_sol": Decimal("10"),
+        },
+        pool_address="pool",
+    )
+    market_data = FakeMarketData(
+        state={
+            "token_total_supply_ui": Decimal("1000000000"),
+            "raw_reference": {"curve": "account"},
+            "sources": {"price_sol": "solana"},
+        }
+    )
+
+    async def scenario():
+        result, repository, runtime, tasks, active = await run_process(
+            monkeypatch,
+            summary=summary,
+            market_data=market_data,
+        )
+        assert result is True
+        assert len(repository.trades) == 1
+        assert repository.trades[0].signature == "sig"
+        assert len(repository.entries) == 1
+        entry = repository.entries[0]
+        assert entry.market_cap_sol_at_entry == Decimal("100.0")
+        assert runtime.started == [
+            ("mint", ["account-a", "account-b"], "pool")
+        ]
+        assert active["mint"]
+        assert tasks == active["mint"]
+
+        await cancel_observations(active)
+        assert runtime.stopped == ["mint"]
+
+    asyncio.run(scenario())
+
+
+def test_process_signature_falls_back_to_mint_supply(monkeypatch):
+    async def fake_observe(entry, repository, collect_state):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(pumpfun, "observe_entry", fake_observe)
+    summary = make_summary(
+        post_trade_state={
+            "price_sol": Decimal("0.0000001"),
+            "liquidity_sol": Decimal("10"),
+        }
+    )
+    market_data = FakeMarketData(
+        state={},
+        metadata={"decimals": 6, "supply": 1_000_000_000 * 10**6},
+    )
+
+    async def scenario():
+        _, repository, runtime, _, active = await run_process(
+            monkeypatch, summary=summary, market_data=market_data
+        )
+        assert runtime.onchain.calls == ["mint"]
+        assert repository.entries[0].market_cap_sol_at_entry == Decimal(
+            "100.0"
+        )
+        await cancel_observations(active)
+
+    asyncio.run(scenario())
+
+
+def test_process_signature_converts_non_wsol_quote(monkeypatch):
+    async def fake_observe(entry, repository, collect_state):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(pumpfun, "observe_entry", fake_observe)
+    summary = make_summary(
+        post_trade_state={
+            "price_quote": Decimal("0.000002"),
+            "quote_mint": "quote-mint",
+            "quote_reserves": Decimal("2"),
+            "base_reserves": Decimal("1000000"),
+        }
+    )
+    market_data = FakeMarketData(
+        state={"token_total_supply_ui": Decimal("1000000000")}
+    )
+
+    async def scenario():
+        _, repository, runtime, _, active = await run_process(
+            monkeypatch, summary=summary, market_data=market_data
+        )
+        entry = repository.entries[0]
+        assert runtime.quote_calls == ["quote-mint"]
+        assert entry.market_cap_sol_at_entry == Decimal("1600000")
+        assert entry.liquidity_sol_at_entry == Decimal("3200")
+        await cancel_observations(active)
+
+    asyncio.run(scenario())
+
+
+def test_process_signature_applies_virtual_quote_reserves(monkeypatch):
+    async def fake_observe(entry, repository, collect_state):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(pumpfun, "observe_entry", fake_observe)
+    summary = make_summary(
+        post_trade_state={
+            "price_quote": Decimal("0.000002"),
+            "quote_mint": "quote-mint",
+            "quote_reserves": Decimal("2"),
+            "base_reserves": Decimal("1000000"),
+        }
+    )
+    market_data = FakeMarketData(
+        state={
+            "token_total_supply_ui": Decimal("1000000000"),
+            "virtual_quote_reserves_ui": Decimal("1"),
+        }
+    )
+
+    async def scenario():
+        _, repository, _, _, active = await run_process(
+            monkeypatch, summary=summary, market_data=market_data
+        )
+        entry = repository.entries[0]
+        assert entry.market_cap_sol_at_entry == Decimal("2400000")
+        assert entry.liquidity_sol_at_entry == Decimal("4800")
+        await cancel_observations(active)
+
+    asyncio.run(scenario())
+
+
+def test_process_signature_sell_delegates_to_sell_handler(monkeypatch):
+    calls = []
+
+    async def fake_sell(mint, market_data, active_observations):
+        calls.append((mint, market_data, active_observations))
+
+    monkeypatch.setattr(pumpfun, "handle_sell_observation", fake_sell)
+
+    async def scenario():
+        result, repository, market_data, _, active = await run_process(
+            monkeypatch, summary=make_summary(side="sell")
+        )
+        assert result is True
+        assert repository.entries == []
+        assert market_data.started == []
+        assert calls == [("mint", market_data, active)]
+
+    asyncio.run(scenario())
+
+
+def test_process_signature_stops_tracking_when_entry_fails(monkeypatch):
+    summary = make_summary(
+        post_trade_state={
+            "price_sol": Decimal("0.0000001"),
+            "liquidity_sol": Decimal("10"),
+        }
+    )
+    market_data = FakeMarketData(fail_state=True)
+
+    async def scenario():
+        with pytest.raises(RuntimeError, match="state unavailable"):
+            await run_process(
+                monkeypatch, summary=summary, market_data=market_data
+            )
+        assert market_data.stopped == ["mint"]
+
+    asyncio.run(scenario())
+
+
+def test_backfill_schedules_only_unscheduled_signatures(monkeypatch):
+    scheduled = {"c"}
+    failed: dict[str, float] = {}
+    transaction_tasks: set[asyncio.Task] = set()
+    processed: list[str] = []
+    calls = {"count": 0}
+
+    async def fake_recent_signatures(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] > 1:
+            raise asyncio.CancelledError
+        return [
+            {"signature": "a"},
+            {"signature": "b"},
+            {"signature": "c"},
+        ]
+
+    async def fake_process_signature(signature, *args, **kwargs):
+        processed.append(signature)
+        return True
+
+    class Repository(FakeRepository):
+        def has_trade(self, signature):
+            return signature == "b"
+
+    monkeypatch.setattr(
+        pumpfun, "get_recent_signatures", fake_recent_signatures
+    )
+    monkeypatch.setattr(pumpfun, "process_signature", fake_process_signature)
+    monkeypatch.setattr(pumpfun, "SIGNATURE_BACKFILL_SECONDS", 0)
+
+    async def scenario():
+        with pytest.raises(asyncio.CancelledError):
+            await pumpfun.backfill_signatures(
+                http_client=object(),
+                repository=Repository(),
+                market_data=FakeMarketData(),
+                observation_tasks=set(),
+                transaction_tasks=transaction_tasks,
+                active_observations={},
+                rpc_slots=asyncio.Semaphore(1),
+                scheduled_signatures=scheduled,
+                failed_signatures=failed,
+            )
+        await asyncio.sleep(0)
+        if transaction_tasks:
+            await asyncio.gather(
+                *transaction_tasks, return_exceptions=True
+            )
+
+    asyncio.run(scenario())
+
+    assert processed == ["a"]
+    assert "b" not in scheduled
+    assert scheduled == {"c"}
