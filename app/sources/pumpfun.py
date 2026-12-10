@@ -395,6 +395,26 @@ async def backfill_signatures(
         await asyncio.sleep(SIGNATURE_BACKFILL_SECONDS)
 
 
+def subscription_requests(wallets: Sequence[str]) -> list[dict]:
+    """Build one logs subscription per wallet.
+
+    Solana's logsSubscribe accepts a single address in `mentions`; multiple
+    addresses in one request are rejected by the RPC.
+    """
+    return [
+        {
+            "jsonrpc": "2.0",
+            "id": index,
+            "method": "logsSubscribe",
+            "params": [
+                {"mentions": [wallet]},
+                {"commitment": "confirmed"},
+            ],
+        }
+        for index, wallet in enumerate(wallets, start=1)
+    ]
+
+
 async def monitor_wallet():
     if not WALLET_ADDRESSES:
         raise ValueError("WALLET_ADDRESSES is not configured")
@@ -410,26 +430,28 @@ async def monitor_wallet():
                 httpx.AsyncClient(timeout=10.0) as http_client,
                 websockets.connect(SOLANA_WSS_URL, open_timeout=10) as websocket,
             ):
-                subscription = {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "logsSubscribe",
-                    "params": [
-                        {"mentions": list(WALLET_ADDRESSES)},
-                        {"commitment": "confirmed"},
-                    ],
-                }
-
-                await websocket.send(json.dumps(subscription))
-                response = await websocket.recv()
-
-                print("Subscription response:")
-                print(response)
+                subscription_wallets: dict[int, str] = {}
+                for request in subscription_requests(WALLET_ADDRESSES):
+                    await websocket.send(json.dumps(request))
+                    response = json.loads(await websocket.recv())
+                    if response.get("error") is not None:
+                        print(
+                            "Wallet subscription failed: "
+                            f"{str(response['error'])[:160]}"
+                        )
+                        continue
+                    subscription_id = response.get("result")
+                    if isinstance(subscription_id, int):
+                        subscription_wallets[subscription_id] = (
+                            request["params"][0]["mentions"][0]
+                        )
+                if not subscription_wallets:
+                    raise ValueError("No wallet subscriptions succeeded")
                 print(
-                    f"Watching {len(WALLET_ADDRESSES)} configured "
-                    f"{'wallet' if len(WALLET_ADDRESSES) == 1 else 'wallets'}"
+                    f"Watching {len(subscription_wallets)} configured "
+                    f"{'wallet' if len(subscription_wallets) == 1 else 'wallets'}"
                 )
-                rpc_slots = asyncio.Semaphore(2)
+                rpc_slots = asyncio.Semaphore(1)
                 transaction_tasks: set[asyncio.Task] = set()
                 scheduled_signatures: set[str] = set()
                 failed_signatures: dict[str, float] = {}
@@ -462,6 +484,12 @@ async def monitor_wallet():
                         if not result:
                             continue
 
+                        wallet_address = subscription_wallets.get(
+                            data["params"].get("subscription")
+                        )
+                        if wallet_address is None:
+                            continue
+
                         value = result.get("value") or {}
                         if value.get("err") is not None:
                             continue
@@ -485,7 +513,7 @@ async def monitor_wallet():
                                 observation_tasks=observation_tasks,
                                 active_observations=active_observations,
                                 rpc_slots=rpc_slots,
-                                wallet_addresses=WALLET_ADDRESSES,
+                                wallet_addresses=(wallet_address,),
                             )
                         )
                         transaction_tasks.add(task)

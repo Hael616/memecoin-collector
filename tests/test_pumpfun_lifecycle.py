@@ -153,6 +153,15 @@ async def cancel_observations(active_observations):
     await asyncio.sleep(0)
 
 
+def test_subscription_requests_are_one_per_wallet():
+    requests = pumpfun.subscription_requests(("wallet-a", "wallet-b"))
+
+    assert [request["id"] for request in requests] == [1, 2]
+    assert [
+        request["params"][0]["mentions"] for request in requests
+    ] == [["wallet-a"], ["wallet-b"]]
+
+
 def test_format_timestamp():
     assert pumpfun.format_timestamp(None) == "unknown"
     assert pumpfun.format_timestamp(0) == "1970-01-01 00:00:00 UTC"
