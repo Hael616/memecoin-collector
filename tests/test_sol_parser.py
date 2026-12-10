@@ -3,10 +3,10 @@ import struct
 from decimal import Decimal
 
 from app.detection.sol_parser import (
+    _get_trade_direction,
     decode_u64_at_offset,
     get_pumpfun_trade,
     get_trade_summary,
-    _get_trade_direction,
 )
 
 ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"

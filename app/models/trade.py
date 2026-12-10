@@ -1,5 +1,12 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
+
+
+def _decimal(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    return Decimal(str(value))
 
 
 @dataclass(frozen=True)
@@ -9,15 +16,15 @@ class Trade:
     wallet: str
     side: str
     mint: str
-    sol_amount: float
-    token_amount: float
+    sol_amount: Decimal
+    token_amount: Decimal
     program: str = "pump.fun"
     latency_ms: dict[str, float] = field(default_factory=dict)
     token_decimals: int | None = None
-    gross_sol: float | None = None
-    fee_sol: float | None = None
-    net_sol: float | None = None
-    tx_fee_sol: float | None = None
+    gross_sol: Decimal | None = None
+    fee_sol: Decimal | None = None
+    net_sol: Decimal | None = None
+    tx_fee_sol: Decimal | None = None
 
     @classmethod
     def from_summary(
@@ -29,15 +36,15 @@ class Trade:
             wallet=summary["wallet"],
             side=summary["side"],
             mint=summary["mint"],
-            sol_amount=float(summary["sol_amount"]),
-            token_amount=float(summary["token_amount"]),
+            sol_amount=_decimal(summary["sol_amount"]) or Decimal(0),
+            token_amount=_decimal(summary["token_amount"]) or Decimal(0),
             program=summary.get("program", "pump.fun"),
             latency_ms=latency_ms or {},
             token_decimals=summary.get("token_decimals"),
-            gross_sol=summary.get("gross_sol"),
-            fee_sol=summary.get("fee_sol"),
-            net_sol=summary.get("net_sol"),
-            tx_fee_sol=summary.get("tx_fee_sol"),
+            gross_sol=_decimal(summary.get("gross_sol")),
+            fee_sol=_decimal(summary.get("fee_sol")),
+            net_sol=_decimal(summary.get("net_sol")),
+            tx_fee_sol=_decimal(summary.get("tx_fee_sol")),
         )
 
     @property
@@ -56,13 +63,15 @@ class Trade:
             "wallet": self.wallet,
             "side": self.side,
             "mint": self.mint,
-            "sol_amount": self.sol_amount,
-            "token_amount": self.token_amount,
+            "sol_amount": str(self.sol_amount),
+            "token_amount": str(self.token_amount),
             "program": self.program,
             "latency_ms": self.latency_ms,
             "token_decimals": self.token_decimals,
-            "gross_sol": self.gross_sol,
-            "fee_sol": self.fee_sol,
-            "net_sol": self.net_sol,
-            "tx_fee_sol": self.tx_fee_sol,
+            "gross_sol": str(self.gross_sol) if self.gross_sol is not None else None,
+            "fee_sol": str(self.fee_sol) if self.fee_sol is not None else None,
+            "net_sol": str(self.net_sol) if self.net_sol is not None else None,
+            "tx_fee_sol": (
+                str(self.tx_fee_sol) if self.tx_fee_sol is not None else None
+            ),
         }

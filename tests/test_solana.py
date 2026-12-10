@@ -1,7 +1,5 @@
 import asyncio
 
-import pytest
-
 from app.sources import solana
 from app.sources.solana import get_transaction, get_transaction_with_retries
 

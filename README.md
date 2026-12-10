@@ -142,6 +142,10 @@ The collector writes to `DATABASE_PATH` (default
 - `observations` — observation window state per entry
 - `observation_snapshots` — token state and trade activity at each checkpoint
 
+SOL and token amounts are stored as decimal `TEXT` and handled with `Decimal`
+end to end. Opening a database that still has legacy `REAL` trade columns
+rewrites the `trades` table once, preserving each value's decimal text.
+
 Inspect new checkpoints live:
 
 ```bash
@@ -195,15 +199,26 @@ full-window token behavior.
 
 ## Tests
 
-Run the suite with the virtual environment:
+Install the development tooling and run the suite:
 
 ```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/ruff check app tests
 .venv/bin/python -m pytest -q
 ```
 
+Coverage:
+
+```bash
+.venv/bin/python -m pytest -q --cov=app --cov-report=term-missing
+```
+
+CI runs ruff and pytest with a 70% coverage floor on every push and pull
+request.
+
 Tests cover transaction parsing, entry snapshots, on-chain curve decoding,
 observation scheduling, market-data lifecycle, PumpSwap pool state, post-entry
-performance, and wallet performance.
+performance, wallet performance, and the legacy-database migration.
 
 ## Layout
 

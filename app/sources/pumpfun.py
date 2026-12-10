@@ -3,6 +3,7 @@ import json
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import partial
 
 import httpx
 import websockets
@@ -24,13 +25,13 @@ from app.detection.amm_parser import (
 from app.detection.sol_parser import get_trade_summary
 from app.models.trade import Trade
 from app.observation.tracker import observe_entry
+from app.snapshots.entry_snapshot import create_entry_snapshot
 from app.sources.market_data import MarketDataLayer
 from app.sources.solana import (
     get_recent_signatures,
     get_transaction_with_retries,
     rpc_cooldown_remaining,
 )
-from app.snapshots.entry_snapshot import create_entry_snapshot
 
 
 def format_timestamp(timestamp: int | None) -> str:
@@ -365,8 +366,11 @@ async def backfill_signatures(
             transaction_tasks.add(task)
             task.add_done_callback(transaction_tasks.discard)
             task.add_done_callback(
-                lambda completed, value=signature: release_signature(
-                    completed, value, scheduled_signatures, failed_signatures
+                partial(
+                    release_signature,
+                    signature=signature,
+                    scheduled_signatures=scheduled_signatures,
+                    failed_signatures=failed_signatures,
                 )
             )
         await asyncio.sleep(SIGNATURE_BACKFILL_SECONDS)
@@ -462,11 +466,11 @@ async def monitor_wallet():
                         )
                         transaction_tasks.add(task)
                         task.add_done_callback(
-                            lambda completed, value=signature: release_signature(
-                                completed,
-                                value,
-                                scheduled_signatures,
-                                failed_signatures,
+                            partial(
+                                release_signature,
+                                signature=signature,
+                                scheduled_signatures=scheduled_signatures,
+                                failed_signatures=failed_signatures,
                             )
                         )
                         task.add_done_callback(transaction_tasks.discard)

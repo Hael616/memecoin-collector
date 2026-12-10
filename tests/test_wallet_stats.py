@@ -232,10 +232,10 @@ def test_repository_round_trips_new_trade_fields(tmp_path: Path):
 
     assert [trade.signature for trade in trades] == ["buy", "sell"]
     stored_buy = trades[0]
-    assert stored_buy.gross_sol == pytest.approx(0.01)
-    assert stored_buy.fee_sol == pytest.approx(0.000123458)
-    assert stored_buy.net_sol == pytest.approx(0.009876542)
-    assert stored_buy.tx_fee_sol == pytest.approx(0.000045)
+    assert stored_buy.gross_sol == Decimal("0.01")
+    assert stored_buy.fee_sol == Decimal("0.000123458")
+    assert stored_buy.net_sol == Decimal("0.009876542")
+    assert stored_buy.tx_fee_sol == Decimal("0.000045")
 
     assert repository.get_trades(wallet="other") == []
     assert len(repository.get_trades(wallet="wallet")) == 2

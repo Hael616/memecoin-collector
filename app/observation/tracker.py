@@ -68,14 +68,14 @@ async def observe_entry(
             wallet=entry_snapshot.wallet_address,
             side="buy",
             mint=entry_snapshot.token_mint,
-            sol_amount=float(entry_snapshot.sol_spent),
-            token_amount=float(entry_snapshot.token_amount),
+            sol_amount=entry_snapshot.sol_spent,
+            token_amount=entry_snapshot.token_amount,
         ),
         intervals[-1],
     )
 
     try:
-        for i, elapsed_seconds in enumerate(intervals):
+        for elapsed_seconds in intervals:
             # Calculate target time relative to entry
             target_timestamp = entry_timestamp + elapsed_seconds
             target_time = datetime.fromtimestamp(target_timestamp, tz=timezone.utc)

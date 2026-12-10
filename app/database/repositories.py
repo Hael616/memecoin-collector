@@ -35,15 +35,15 @@ class TradeRepository:
 					wallet TEXT NOT NULL,
 					side TEXT NOT NULL,
 					mint TEXT NOT NULL,
-					sol_amount REAL NOT NULL,
-					token_amount REAL NOT NULL,
+					sol_amount TEXT NOT NULL,
+					token_amount TEXT NOT NULL,
 					program TEXT NOT NULL,
 					latency_json TEXT NOT NULL,
 					token_decimals INTEGER,
-					gross_sol REAL,
-					fee_sol REAL,
-					net_sol REAL,
-					tx_fee_sol REAL
+					gross_sol TEXT,
+					fee_sol TEXT,
+					net_sol TEXT,
+					tx_fee_sol TEXT
 				);
 				CREATE TABLE IF NOT EXISTS observations (
 					id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -150,15 +150,17 @@ class TradeRepository:
             }
             for column, definition in (
                 ("token_decimals", "INTEGER"),
-                ("gross_sol", "REAL"),
-                ("fee_sol", "REAL"),
-                ("net_sol", "REAL"),
-                ("tx_fee_sol", "REAL"),
+                ("gross_sol", "TEXT"),
+                ("fee_sol", "TEXT"),
+                ("net_sol", "TEXT"),
+                ("tx_fee_sol", "TEXT"),
             ):
                 if column not in trade_columns:
                     connection.execute(
                         f"ALTER TABLE trades ADD COLUMN {column} {definition}"
                     )
+
+            self._migrate_trades_to_text(connection)
 
             entry_columns = {
                 row["name"]
@@ -179,6 +181,53 @@ class TradeRepository:
                         f"ALTER TABLE entry_snapshots ADD COLUMN {column} {definition}"
                     )
 
+    @staticmethod
+    def _migrate_trades_to_text(connection) -> None:
+        """Rewrite legacy REAL trade amounts as exact decimal TEXT.
+
+        SQLite cannot alter a column type in place, so the table is rebuilt.
+        Existing REAL values are cast to their shortest text representation.
+        """
+        columns = {
+            row["name"]: (row["type"] or "").upper()
+            for row in connection.execute("PRAGMA table_info(trades)")
+        }
+        if not columns or columns.get("sol_amount") == "TEXT":
+            return
+        connection.executescript("""
+            CREATE TABLE trades_text (
+                signature TEXT PRIMARY KEY,
+                timestamp INTEGER,
+                timestamp_human TEXT,
+                wallet TEXT NOT NULL,
+                side TEXT NOT NULL,
+                mint TEXT NOT NULL,
+                sol_amount TEXT NOT NULL,
+                token_amount TEXT NOT NULL,
+                program TEXT NOT NULL,
+                latency_json TEXT NOT NULL,
+                token_decimals INTEGER,
+                gross_sol TEXT,
+                fee_sol TEXT,
+                net_sol TEXT,
+                tx_fee_sol TEXT
+            );
+            INSERT INTO trades_text (
+                signature, timestamp, timestamp_human, wallet, side, mint,
+                sol_amount, token_amount, program, latency_json, token_decimals,
+                gross_sol, fee_sol, net_sol, tx_fee_sol
+            )
+            SELECT
+                signature, timestamp, timestamp_human, wallet, side, mint,
+                CAST(sol_amount AS TEXT), CAST(token_amount AS TEXT), program,
+                COALESCE(latency_json, '{}'), token_decimals,
+                CAST(gross_sol AS TEXT), CAST(fee_sol AS TEXT),
+                CAST(net_sol AS TEXT), CAST(tx_fee_sol AS TEXT)
+            FROM trades;
+            DROP TABLE trades;
+            ALTER TABLE trades_text RENAME TO trades;
+        """)
+
     def save_trade(self, trade: Trade) -> None:
         with get_connection(self.database_path) as connection:
             connection.execute(
@@ -196,15 +245,31 @@ class TradeRepository:
                     trade.wallet,
                     trade.side,
                     trade.mint,
-                    trade.sol_amount,
-                    trade.token_amount,
+                    str(trade.sol_amount),
+                    str(trade.token_amount),
                     trade.program,
                     json.dumps(trade.latency_ms),
                     trade.token_decimals,
-                    trade.gross_sol,
-                    trade.fee_sol,
-                    trade.net_sol,
-                    trade.tx_fee_sol,
+                    (
+                        str(trade.gross_sol)
+                        if trade.gross_sol is not None
+                        else None
+                    ),
+                    (
+                        str(trade.fee_sol)
+                        if trade.fee_sol is not None
+                        else None
+                    ),
+                    (
+                        str(trade.net_sol)
+                        if trade.net_sol is not None
+                        else None
+                    ),
+                    (
+                        str(trade.tx_fee_sol)
+                        if trade.tx_fee_sol is not None
+                        else None
+                    ),
                 ),
             )
 
@@ -493,15 +558,17 @@ class TradeRepository:
                     wallet=row["wallet"],
                     side=row["side"],
                     mint=row["mint"],
-                    sol_amount=float(row["sol_amount"]),
-                    token_amount=float(row["token_amount"]),
+                    sol_amount=_decimal_value(row["sol_amount"])
+                    or Decimal(0),
+                    token_amount=_decimal_value(row["token_amount"])
+                    or Decimal(0),
                     program=row["program"],
                     latency_ms=latency_ms,
                     token_decimals=row["token_decimals"],
-                    gross_sol=row["gross_sol"],
-                    fee_sol=row["fee_sol"],
-                    net_sol=row["net_sol"],
-                    tx_fee_sol=row["tx_fee_sol"],
+                    gross_sol=_decimal_value(row["gross_sol"]),
+                    fee_sol=_decimal_value(row["fee_sol"]),
+                    net_sol=_decimal_value(row["net_sol"]),
+                    tx_fee_sol=_decimal_value(row["tx_fee_sol"]),
                 )
             )
         return trades
