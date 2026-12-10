@@ -534,6 +534,7 @@ def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():
     quote_vault = "quote-vault"
     base_raw = 1_000_000 * 10**6
     quote_raw = 2 * 10**9
+    quote_pre = 1_900_000_000
     transaction = {
         "meta": {
             "logMessages": [
@@ -601,7 +602,19 @@ def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():
                     "mint": mint,
                     "accountIndex": 1,
                     "uiTokenAmount": {"amount": "100000", "decimals": 6},
-                }
+                },
+                {
+                    "owner": "pool-authority",
+                    "mint": mint,
+                    "accountIndex": 2,
+                    "uiTokenAmount": {"amount": str(base_raw), "decimals": 6},
+                },
+                {
+                    "owner": "pool-authority",
+                    "mint": wsol,
+                    "accountIndex": 3,
+                    "uiTokenAmount": {"amount": str(quote_pre), "decimals": 9},
+                },
             ],
         },
         "message": {

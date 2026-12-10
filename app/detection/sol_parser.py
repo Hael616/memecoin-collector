@@ -4,6 +4,9 @@ from decimal import Decimal
 from app.config import PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID, WSOL_MINT
 from app.detection.amm_parser import (
     amm_post_trade_state,
+    amm_quote_transfers,
+    amm_quote_vault_delta,
+    amm_spendable_quote_in,
     find_amm_pool_accounts,
 )
 from app.detection.pump_event import (
@@ -341,6 +344,38 @@ def _select_trade_event(
     return None
 
 
+def _amm_wsol_quote_values(
+    transaction: dict, pool: dict[str, str], direction: str
+) -> tuple[int, int, int, int] | None:
+    """Return (quote, gross, fee, net) in lamports for a WSOL PumpSwap leg.
+
+    Jupiter routes often move wrapped SOL through temporary token accounts, so
+    the wallet's native SOL delta is only rent. The pool's quote vault is the
+    authoritative source for the swap size.
+    """
+    delta = amm_quote_vault_delta(transaction, pool["quote_vault"])
+    if delta is None:
+        return None
+    raw_delta, decimals = delta
+    if decimals != 9:
+        return None
+
+    if direction == "buy" and raw_delta > 0:
+        net = raw_delta
+        gross = amm_spendable_quote_in(transaction, pool["base_mint"])
+        if gross is None or gross < net:
+            gross = net
+        return net, gross, gross - net, net
+
+    if direction == "sell" and raw_delta < 0:
+        gross = -raw_delta
+        transfers = amm_quote_transfers(transaction, pool["quote_vault"])
+        net = min(max(transfers, default=gross), gross)
+        return gross, gross, gross - net, net
+
+    return None
+
+
 def get_pumpfun_trade(transaction: dict, wallet_address: str) -> dict | None:
     meta = transaction.get("meta") or {}
     log_messages = meta.get("logMessages") or []
@@ -357,8 +392,21 @@ def get_pumpfun_trade(transaction: dict, wallet_address: str) -> dict | None:
         transaction, wallet_address, direction, token_mint
     )
 
+    amm_quote_values = None
+    if trade_event is None and _is_amm_trade(log_messages):
+        pool = find_amm_pool_accounts(transaction, token_mint)
+        if pool is not None and pool["quote_mint"] == WSOL_MINT:
+            amm_quote_values = _amm_wsol_quote_values(
+                transaction, pool, direction
+            )
+
     all_movements = _get_wallet_transfer_movements(transaction, wallet_address)
-    if direction == "buy" and not all_movements and trade_event is None:
+    if (
+        direction == "buy"
+        and not all_movements
+        and trade_event is None
+        and amm_quote_values is None
+    ):
         return None
 
     relevant_movements = _get_wallet_transfer_movements(
@@ -372,6 +420,7 @@ def get_pumpfun_trade(transaction: dict, wallet_address: str) -> dict | None:
         and not relevant_movements
         and wallet_balance_delta <= 0
         and trade_event is None
+        and amm_quote_values is None
     ):
         return None
 
@@ -385,6 +434,13 @@ def get_pumpfun_trade(transaction: dict, wallet_address: str) -> dict | None:
         else:
             gross_lamports = quote_lamports
             net_lamports = max(gross_lamports - fee_lamports, 0)
+    elif amm_quote_values is not None:
+        (
+            quote_lamports,
+            gross_lamports,
+            fee_lamports,
+            net_lamports,
+        ) = amm_quote_values
     else:
         instruction_quote_lamports = None
         _, instruction_data = _get_pumpfun_instruction_data(transaction)

@@ -366,6 +366,19 @@ def test_process_signature_applies_virtual_quote_reserves(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_process_signature_skips_trade_without_sol_settlement(monkeypatch):
+    summary = make_summary(gross_sol=0.0, net_sol=0.0)
+
+    async def scenario():
+        result, repository, _, _, _ = await run_process(
+            monkeypatch, summary=summary
+        )
+        assert result is True
+        assert repository.trades == []
+
+    asyncio.run(scenario())
+
+
 def test_process_signature_sell_delegates_to_sell_handler(monkeypatch):
     calls = []
 

@@ -61,6 +61,11 @@ For a round trip after Pump.fun fees, compare buy `gross_sol` with sell
 price move and omits the buy fee, so it understates the loss on a losing round
 trip. Temporary associated-token-account rent is excluded from these fields.
 
+PumpSwap WSOL trades are costed from the pool quote vault and its fee transfers,
+not the wallet's native SOL delta, because Jupiter routes often move wrapped SOL
+through temporary token accounts. Trades with no SOL settlement are skipped so a
+token-to-token swap does not appear as a zero-value sell.
+
 Mint decimals are read from the mint account and cached. USD values (`price`,
 `market_cap`, `liquidity`) are optional enrichment: when a SOL/USD rate is
 available they are derived from the SOL-denominated fields, otherwise they stay

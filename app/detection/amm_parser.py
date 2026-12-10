@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import base64
 import struct
 from decimal import Decimal
 from typing import Any
 
 from app.config import PUMP_AMM_PROGRAM_ID, WSOL_MINT
-from app.detection.base58 import base58_encode
+from app.detection.base58 import base58_decode, base58_encode
 
 # Anchor discriminator for the PumpSwap `Pool` account.
 POOL_DISCRIMINATOR = bytes([241, 154, 109, 4, 17, 177, 109, 188])
+
+BUY_EXACT_QUOTE_DISCRIMINATORS = {
+    bytes([198, 46, 21, 82, 180, 217, 232, 112]),  # buy_exact_quote_in
+    bytes([194, 171, 28, 70, 104, 77, 91, 47]),  # buy_exact_quote_in_v2
+}
 
 # Borsh layout offsets (after the 8-byte discriminator).
 _BASE_MINT_OFFSET = 43
@@ -97,15 +103,24 @@ def _resolve_accounts(
     return resolved or None
 
 
-def find_amm_pool_accounts(
-    transaction: dict, token_mint: str
-) -> dict[str, str] | None:
-    """Locate the PumpSwap pool and vaults used to trade `token_mint`.
+def _decode_instruction_data(data: object) -> bytes:
+    if isinstance(data, bytes):
+        return data
+    if not isinstance(data, str):
+        return b""
+    try:
+        return base64.b64decode(data, validate=True)
+    except Exception:
+        try:
+            return base58_decode(data)
+        except ValueError:
+            return b""
 
-    The first nine accounts are identical across every buy/sell instruction:
-    pool, user, global_config, base_mint, quote_mint, user base/quote ATAs,
-    then the two pool vaults.
-    """
+
+def find_amm_instruction(
+    transaction: dict, token_mint: str
+) -> dict[str, Any] | None:
+    """Return the PumpSwap instruction and decoded data for a token."""
     keys = _account_keys(transaction)
     for instruction in _iter_instructions(transaction):
         if _instruction_program_id(instruction, keys) != PUMP_AMM_PROGRAM_ID:
@@ -116,13 +131,101 @@ def find_amm_pool_accounts(
         if accounts[3] != token_mint:
             continue
         return {
-            "pool": accounts[0],
-            "base_mint": accounts[3],
-            "quote_mint": accounts[4],
-            "base_vault": accounts[7],
-            "quote_vault": accounts[8],
+            "accounts": accounts,
+            "data": _decode_instruction_data(instruction.get("data")),
         }
     return None
+
+
+def find_amm_pool_accounts(
+    transaction: dict, token_mint: str
+) -> dict[str, str] | None:
+    """Locate the PumpSwap pool and vaults used to trade `token_mint`.
+
+    The first nine accounts are identical across every buy/sell instruction:
+    pool, user, global_config, base_mint, quote_mint, user base/quote ATAs,
+    then the two pool vaults.
+    """
+    found = find_amm_instruction(transaction, token_mint)
+    if found is None:
+        return None
+    accounts = found["accounts"]
+    return {
+        "pool": accounts[0],
+        "base_mint": accounts[3],
+        "quote_mint": accounts[4],
+        "base_vault": accounts[7],
+        "quote_vault": accounts[8],
+    }
+
+
+def _token_balance_map(
+    transaction: dict, label: str
+) -> dict[str, tuple[int, int]]:
+    keys = _account_keys(transaction)
+    meta = transaction.get("meta") or {}
+    balances: dict[str, tuple[int, int]] = {}
+    for item in meta.get(label) or []:
+        index = item.get("accountIndex")
+        if index is None or not 0 <= index < len(keys):
+            continue
+        token_amount = item.get("uiTokenAmount") or {}
+        try:
+            balances[keys[index]] = (
+                int(token_amount.get("amount", 0)),
+                int(token_amount.get("decimals", 0)),
+            )
+        except (TypeError, ValueError):
+            continue
+    return balances
+
+
+def amm_quote_vault_delta(
+    transaction: dict, quote_vault: str
+) -> tuple[int, int] | None:
+    """Signed quote-vault change in raw units, with token decimals."""
+    pre = _token_balance_map(transaction, "preTokenBalances")
+    post = _token_balance_map(transaction, "postTokenBalances")
+    if quote_vault not in pre and quote_vault not in post:
+        return None
+    pre_raw, pre_decimals = pre.get(quote_vault, (0, 0))
+    post_raw, post_decimals = post.get(quote_vault, (pre_raw, pre_decimals))
+    return post_raw - pre_raw, post_decimals or pre_decimals
+
+
+def amm_quote_transfers(
+    transaction: dict, quote_vault: str, quote_mint: str = WSOL_MINT
+) -> list[int]:
+    """transferChecked amounts leaving the pool quote vault."""
+    transfers: list[int] = []
+    for instruction in _iter_instructions(transaction):
+        parsed = instruction.get("parsed") or {}
+        if parsed.get("type") != "transferChecked":
+            continue
+        info = parsed.get("info") or {}
+        if info.get("mint") != quote_mint:
+            continue
+        if info.get("source") != quote_vault:
+            continue
+        try:
+            amount = int((info.get("tokenAmount") or {})["amount"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        transfers.append(amount)
+    return transfers
+
+
+def amm_spendable_quote_in(
+    transaction: dict, token_mint: str
+) -> int | None:
+    """Gross quote amount for buy_exact_quote_in / v2, including fees."""
+    found = find_amm_instruction(transaction, token_mint)
+    if found is None:
+        return None
+    data = found["data"]
+    if len(data) < 16 or data[:8] not in BUY_EXACT_QUOTE_DISCRIMINATORS:
+        return None
+    return int.from_bytes(data[8:16], "little")
 
 
 def _post_token_amounts(transaction: dict) -> dict[str, tuple[int, int]]:

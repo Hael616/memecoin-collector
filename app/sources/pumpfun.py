@@ -122,6 +122,15 @@ async def process_signature(
             print(f"Skipping trade {signature}: parser returned no token mint")
         return True
 
+    if (
+        summary.get("gross_sol") is not None
+        and summary.get("net_sol") is not None
+        and summary["gross_sol"] <= 0
+        and summary["net_sol"] <= 0
+    ):
+        print(f"Skipping trade {signature}: no SOL settlement detected")
+        return True
+
     block_time = transaction.get("blockTime")
     latency_ms = {
         "block_to_wss_ms": (
