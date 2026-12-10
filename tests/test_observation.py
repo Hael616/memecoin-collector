@@ -154,6 +154,40 @@ def test_observation_without_transaction_time_does_not_start(tmp_path: Path):
     assert calls == 0
 
 
+def test_late_checkpoint_is_skipped(tmp_path: Path):
+    repository = TradeRepository(str(tmp_path / "collector.db"))
+    entry = make_entry(repository)
+    current = [entry.transaction_time]
+    calls = {"count": 0}
+
+    async def fake_sleep(seconds):
+        calls["count"] += 1
+        extra = 6 if calls["count"] == 1 else 0
+        current[0] += timedelta(seconds=seconds + extra)
+
+    async def collect_state(_entry):
+        return {"price": "1.25", "source": "test"}
+
+    asyncio.run(
+        observe_entry(
+            entry,
+            repository,
+            collect_state,
+            intervals=(10, 20),
+            sleep=fake_sleep,
+            clock=lambda: current[0],
+        )
+    )
+
+    with get_connection(str(tmp_path / "collector.db")) as connection:
+        rows = connection.execute(
+            "SELECT elapsed_seconds FROM observation_snapshots "
+            "ORDER BY elapsed_seconds"
+        ).fetchall()
+
+    assert [row[0] for row in rows] == [20]
+
+
 def test_stale_backfilled_entry_does_not_create_observations(tmp_path: Path):
     repository = TradeRepository(str(tmp_path / "collector.db"))
     entry = make_entry(repository)

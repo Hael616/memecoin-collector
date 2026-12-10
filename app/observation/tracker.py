@@ -15,6 +15,10 @@ StateCollector = Callable[[EntrySnapshot], Awaitable[dict[str, Any]]]
 # it is a replay of a historical transaction whose window has already passed.
 STALE_ENTRY_GRACE_SECONDS = 5.0
 
+# A checkpoint that is already this late is not the state at its target time.
+# Skip it rather than mislabel a delayed capture.
+MAX_CHECKPOINT_LATENESS_SECONDS = 5.0
+
 
 async def observe_entry(
     entry_snapshot: EntrySnapshot,
@@ -88,6 +92,15 @@ async def observe_entry(
             
             # Capture state at actual time
             actual_time = clock()
+            lateness = (actual_time - target_time).total_seconds()
+            if lateness > MAX_CHECKPOINT_LATENESS_SECONDS:
+                print(
+                    "[OBSERVATION] Skipping late checkpoint "
+                    f"mint={entry_snapshot.token_mint} "
+                    f"elapsed={elapsed_seconds}s "
+                    f"lateness={lateness:.1f}s"
+                )
+                continue
             try:
                 state = await state_collector(entry_snapshot)
             except Exception as error:

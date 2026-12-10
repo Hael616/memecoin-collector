@@ -124,9 +124,10 @@ All settings are read from the environment through `app/config.py`
 
 Checkpoints default to 10, 20, ..., 180 seconds after the entry transaction
 time. The list is derived from `OBSERVATION_SECONDS` and
-`OBSERVATION_INTERVAL_SECONDS`. By default the window keeps running after a
-sell so post-entry behavior is not censored by the exit; set
-`OBSERVE_AFTER_SELL=0` to stop at the sell.
+`OBSERVATION_INTERVAL_SECONDS`. A checkpoint more than 5 seconds late is
+skipped rather than recorded at the wrong target time. By default the window
+keeps running after a sell so post-entry behavior is not censored by the exit;
+set `OBSERVE_AFTER_SELL=0` to stop at the sell.
 
 ## Run
 
