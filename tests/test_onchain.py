@@ -1,7 +1,14 @@
+import asyncio
+import base64
 import struct
 from decimal import Decimal
 
-from app.sources.onchain import LAMPORTS_PER_SOL, decode_bonding_curve
+from app.config import PUMP_PROGRAM_ID
+from app.sources.onchain import (
+    LAMPORTS_PER_SOL,
+    OnChainTokenStateSource,
+    decode_bonding_curve,
+)
 
 
 def build_curve(
@@ -73,3 +80,99 @@ def test_live_snapshot_price_is_not_1000x_too_high():
 
 def test_truncated_curve_data_is_rejected():
     assert decode_bonding_curve(b"\x00" * 48) is None
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._payload
+
+
+class _FakeClient:
+    """Serve the mint account as jsonParsed and curve accounts as base64."""
+
+    def __init__(self, curve_accounts: dict[str, bytes], *, mint_supply: int):
+        self.curve_accounts = curve_accounts
+        self.mint_supply = mint_supply
+        self.addresses: list[str] = []
+
+    async def post(self, url, json, timeout):
+        address = json["params"][0]
+        self.addresses.append(address)
+        if json["params"][1]["encoding"] == "jsonParsed":
+            return _FakeResponse(
+                {
+                    "result": {
+                        "value": {
+                            "data": {
+                                "parsed": {
+                                    "info": {
+                                        "decimals": 6,
+                                        "supply": str(self.mint_supply),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+        data = self.curve_accounts.get(address)
+        if data is None:
+            return _FakeResponse({"result": {"value": None}})
+        return _FakeResponse(
+            {
+                "result": {
+                    "value": {
+                        "owner": PUMP_PROGRAM_ID,
+                        "data": [base64.b64encode(data).decode()],
+                    }
+                }
+            }
+        )
+
+
+def test_curve_state_uses_mint_supply_when_curve_copy_is_zeroed():
+    virtual_sol = 30_000_000_000
+    virtual_token = 1_073_000_000 * 10**6
+    curve = build_curve(
+        virtual_token=virtual_token,
+        virtual_sol=virtual_sol,
+        supply=0,
+    )
+    client = _FakeClient({"curve": curve}, mint_supply=1_000_000_000 * 10**6)
+    source = OnChainTokenStateSource()
+
+    state = asyncio.run(source.get_state("mint", client, ["curve"]))
+
+    assert state is not None
+    expected_price = Decimal(virtual_sol) / LAMPORTS_PER_SOL / Decimal(
+        virtual_token
+    ) * Decimal(10) ** 6
+    assert state["token_total_supply_ui"] == Decimal("1000000000")
+    assert state["price_sol"] == expected_price
+    assert state["market_cap_sol"] == Decimal("1000000000") * expected_price
+
+
+def test_zeroed_curve_candidate_is_skipped():
+    zeroed = build_curve(virtual_token=0, virtual_sol=0, supply=0)
+    valid = build_curve(
+        virtual_token=1_073_000_000 * 10**6,
+        virtual_sol=30_000_000_000,
+        supply=1_000_000_000 * 10**6,
+    )
+    client = _FakeClient(
+        {"closed": zeroed, "live": valid},
+        mint_supply=1_000_000_000 * 10**6,
+    )
+    source = OnChainTokenStateSource()
+
+    state = asyncio.run(source.get_state("mint", client, ["closed", "live"]))
+
+    assert state is not None
+    assert state["virtual_sol_reserves"] == 30_000_000_000
+    assert source._selected_accounts["mint"] == "live"

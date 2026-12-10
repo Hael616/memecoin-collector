@@ -24,6 +24,11 @@ def _set_rpc_cooldown() -> None:
     )
 
 
+def rpc_cooldown_remaining() -> float:
+    """Seconds until the shared RPC cooldown expires (0 when usable)."""
+    return max(0.0, _rpc_cooldown_until - asyncio.get_running_loop().time())
+
+
 async def get_transaction(signature: str, client: httpx.AsyncClient):
     payload = {
         "jsonrpc": "2.0",
@@ -34,7 +39,7 @@ async def get_transaction(signature: str, client: httpx.AsyncClient):
             {
                 "encoding": "jsonParsed",
                 "commitment": "confirmed",
-                "maxSupportedTransactionVersion": 0,
+                "maxSupportedTransactionVersion": 1,
             },
         ],
     }
@@ -44,6 +49,12 @@ async def get_transaction(signature: str, client: httpx.AsyncClient):
         response = await client.post(SOLANA_RPC_URL, json=payload, timeout=10.0)
         response.raise_for_status()
         data = response.json()
+        if data.get("error") is not None:
+            print(
+                f"RPC error fetching transaction {signature}: "
+                f"{str(data['error'])[:200]}"
+            )
+            return None
         return data.get("result")
     except httpx.TimeoutException:
         print(f"RPC timeout fetching transaction {signature}")
@@ -69,11 +80,20 @@ async def get_transaction_with_retries(
     *,
     attempts: int = 6,
 ) -> tuple[dict | None, int]:
-    """Retry delayed public-RPC transaction availability without blocking WSS."""
+    """Retry delayed transaction availability without blocking the WSS loop.
+
+    A 429 sets a shared cooldown. Retrying inside it only burns attempts and
+    deepens the throttle, so stop and let the caller defer the signature to a
+    later backfill cycle.
+    """
     for attempt in range(attempts):
+        if rpc_cooldown_remaining() > 0:
+            return None, attempt
         transaction = await get_transaction(signature, client)
         if transaction is not None:
             return transaction, attempt + 1
+        if rpc_cooldown_remaining() > 0:
+            return None, attempt + 1
         if attempt < attempts - 1:
             await asyncio.sleep(min(2**attempt, 16))
     return None, attempts

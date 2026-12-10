@@ -11,6 +11,10 @@ from app.models.trade import Trade
 
 StateCollector = Callable[[EntrySnapshot], Awaitable[dict[str, Any]]]
 
+# A checkpoint captured this long after its entry is not a live observation;
+# it is a replay of a historical transaction whose window has already passed.
+STALE_ENTRY_GRACE_SECONDS = 5.0
+
 
 async def observe_entry(
     entry_snapshot: EntrySnapshot,
@@ -37,6 +41,26 @@ async def observe_entry(
         )
         return
 
+    intervals = tuple(intervals)
+    if not intervals:
+        return
+
+    entry_time = entry_snapshot.transaction_time
+    entry_timestamp = entry_time.timestamp()
+
+    # Backfilled transactions are processed long after they were confirmed.
+    # Their checkpoints would all be captured in the present and mislabeled as
+    # post-entry state, so refuse to start rather than persist fake data.
+    age_seconds = clock().timestamp() - entry_timestamp
+    if age_seconds > intervals[-1] + STALE_ENTRY_GRACE_SECONDS:
+        print(
+            "[OBSERVATION] Skipping stale entry "
+            f"mint={entry_snapshot.token_mint} "
+            f"signature={entry_snapshot.transaction_signature} "
+            f"age={age_seconds:.0f}s window={intervals[-1]}s"
+        )
+        return
+
     repository.start_observation(
         Trade(
             signature=entry_snapshot.transaction_signature,
@@ -47,12 +71,9 @@ async def observe_entry(
             sol_amount=float(entry_snapshot.sol_spent),
             token_amount=float(entry_snapshot.token_amount),
         ),
-        intervals[-1] if intervals else 0,
+        intervals[-1],
     )
 
-    entry_time = entry_snapshot.transaction_time
-    entry_timestamp = entry_time.timestamp()
-    
     try:
         for i, elapsed_seconds in enumerate(intervals):
             # Calculate target time relative to entry

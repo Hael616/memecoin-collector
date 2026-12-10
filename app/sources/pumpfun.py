@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import httpx
 import websockets
@@ -19,7 +20,11 @@ from app.detection.sol_parser import get_trade_summary
 from app.models.trade import Trade
 from app.observation.tracker import observe_entry
 from app.sources.market_data import MarketDataLayer
-from app.sources.solana import get_recent_signatures, get_transaction_with_retries
+from app.sources.solana import (
+    get_recent_signatures,
+    get_transaction_with_retries,
+    rpc_cooldown_remaining,
+)
 from app.snapshots.entry_snapshot import create_entry_snapshot
 
 
@@ -71,7 +76,7 @@ async def process_signature(
     repository: TradeRepository,
     market_data: MarketDataLayer,
     observation_tasks: set[asyncio.Task],
-    active_observations: dict[str, asyncio.Task],
+    active_observations: dict[str, set[asyncio.Task]],
     rpc_slots: asyncio.Semaphore,
 ) -> bool:
     async with rpc_slots:
@@ -130,6 +135,16 @@ async def process_signature(
             post_trade_state = summary.get("post_trade_state")
             if post_trade_state:
                 token_supply = entry_state.get("token_total_supply_ui")
+                if token_supply is None:
+                    # The curve read can fail under RPC throttling; mint supply
+                    # is cached separately and is enough to price the entry.
+                    metadata = await market_data.onchain.get_mint_metadata(
+                        trade.mint, http_client
+                    )
+                    if metadata is not None:
+                        token_supply = Decimal(metadata["supply"]) / (
+                            Decimal(10) ** metadata["decimals"]
+                        )
                 entry_state = {**entry_state, **post_trade_state}
                 if (
                     token_supply is not None
@@ -180,10 +195,11 @@ async def process_signature(
             raise
 
     if trade.side == "sell":
-        active_task = active_observations.pop(trade.mint, None)
-        if active_task is not None:
-            active_task.cancel()
-            await market_data.stop_tracking(trade.mint)
+        sold_tasks = active_observations.pop(trade.mint, set())
+        for task in sold_tasks:
+            task.cancel()
+        await market_data.stop_tracking(trade.mint)
+        if sold_tasks:
             print(f"Stopped observation for sold mint {trade.mint}")
 
     if entry_snapshot is not None:
@@ -194,19 +210,39 @@ async def process_signature(
             observe_entry(entry_snapshot, repository, collect_state)
         )
         observation_tasks.add(task)
-        active_observations[entry_snapshot.token_mint] = task
+        active_observations.setdefault(entry_snapshot.token_mint, set()).add(task)
         task.add_done_callback(observation_tasks.discard)
         task.add_done_callback(
-            lambda _completed, mint=entry_snapshot.token_mint: active_observations.pop(
-                mint, None
-            )
-        )
-        task.add_done_callback(
-            lambda _completed, mint=entry_snapshot.token_mint: asyncio.create_task(
-                market_data.stop_tracking(mint)
+            lambda completed, mint=entry_snapshot.token_mint: release_observation(
+                completed,
+                mint,
+                market_data,
+                active_observations,
             )
         )
     return True
+
+
+def release_observation(
+    task: asyncio.Task,
+    mint: str,
+    market_data: MarketDataLayer,
+    active_observations: dict[str, set[asyncio.Task]],
+) -> None:
+    """Stop mint tracking only when its last observation finishes.
+
+    Several buys of the same mint can each open an observation window. An
+    earlier window finishing must not tear down the shared refresh poller that
+    the remaining windows still use.
+    """
+    tasks = active_observations.get(mint)
+    if tasks is None:
+        return
+    tasks.discard(task)
+    if tasks:
+        return
+    active_observations.pop(mint, None)
+    asyncio.create_task(market_data.stop_tracking(mint))
 
 
 def release_signature(
@@ -224,9 +260,13 @@ def release_signature(
         print(f"Transaction task failed for {signature}: {error}")
         resolved = False
     if not resolved:
-        failed_signatures[signature] = (
-            time.monotonic() + FAILED_SIGNATURE_RETRY_SECONDS
-        )
+        retry_after = FAILED_SIGNATURE_RETRY_SECONDS
+        cooldown = rpc_cooldown_remaining()
+        if cooldown > 0:
+            # The RPC told us when it will be ready again; requeue then instead
+            # of applying the much longer generic failure backoff.
+            retry_after = cooldown + 1.0
+        failed_signatures[signature] = time.monotonic() + retry_after
 
 
 async def backfill_signatures(
@@ -236,15 +276,18 @@ async def backfill_signatures(
     market_data: MarketDataLayer,
     observation_tasks: set[asyncio.Task],
     transaction_tasks: set[asyncio.Task],
-    active_observations: dict[str, asyncio.Task],
+    active_observations: dict[str, set[asyncio.Task]],
     rpc_slots: asyncio.Semaphore,
     scheduled_signatures: set[str],
     failed_signatures: dict[str, float],
 ) -> None:
     while True:
-        for item in await get_recent_signatures(
+        recent = await get_recent_signatures(
             WALLET_ADDRESS, http_client, limit=SIGNATURE_BACKFILL_LIMIT
-        ):
+        )
+        # getSignaturesForAddress returns newest first; replay oldest first so
+        # buys are scheduled before the sells that close them.
+        for item in reversed(recent):
             signature = item.get("signature")
             if (
                 not signature
@@ -284,7 +327,7 @@ async def monitor_wallet():
     repository = TradeRepository(DATABASE_PATH)
     market_data = MarketDataLayer()
     observation_tasks = set()
-    active_observations: dict[str, asyncio.Task] = {}
+    active_observations: dict[str, set[asyncio.Task]] = {}
 
     for connection_attempt in range(3):
         try:
@@ -308,7 +351,7 @@ async def monitor_wallet():
                 print("Subscription response:")
                 print(response)
                 print("Watching configured wallet")
-                rpc_slots = asyncio.Semaphore(4)
+                rpc_slots = asyncio.Semaphore(2)
                 transaction_tasks: set[asyncio.Task] = set()
                 scheduled_signatures: set[str] = set()
                 failed_signatures: dict[str, float] = {}

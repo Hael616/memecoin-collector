@@ -75,9 +75,6 @@ def test_observation_failure_is_recorded_and_schedule_continues(tmp_path: Path):
     entry = make_entry(repository)
     calls = 0
 
-    async def fake_sleep(_seconds):
-        return None
-
     async def collect_state(_entry):
         nonlocal calls
         calls += 1
@@ -85,13 +82,19 @@ def test_observation_failure_is_recorded_and_schedule_continues(tmp_path: Path):
             raise RuntimeError("provider unavailable")
         return {"price": "2", "source": "test"}
 
+    current = [entry.transaction_time]
+
+    async def advancing_sleep(seconds):
+        current[0] += timedelta(seconds=seconds)
+
     asyncio.run(
         observe_entry(
             entry,
             repository,
             collect_state,
             intervals=(10, 20),
-            sleep=fake_sleep,
+            sleep=advancing_sleep,
+            clock=lambda: current[0],
         )
     )
 
@@ -148,4 +151,44 @@ def test_observation_without_transaction_time_does_not_start(tmp_path: Path):
         ).fetchone()[0]
 
     assert count == 0
+    assert calls == 0
+
+
+def test_stale_backfilled_entry_does_not_create_observations(tmp_path: Path):
+    repository = TradeRepository(str(tmp_path / "collector.db"))
+    entry = make_entry(repository)
+    calls = 0
+
+    async def fake_sleep(_seconds):
+        raise AssertionError("a stale entry must not wait for checkpoints")
+
+    async def collect_state(_entry):
+        nonlocal calls
+        calls += 1
+        return {"price": "1", "source": "test"}
+
+    # Two hours after the entry: every checkpoint window has already elapsed.
+    observed_later = entry.transaction_time + timedelta(hours=2)
+
+    asyncio.run(
+        observe_entry(
+            entry,
+            repository,
+            collect_state,
+            intervals=(10, 20, 30),
+            sleep=fake_sleep,
+            clock=lambda: observed_later,
+        )
+    )
+
+    with get_connection(str(tmp_path / "collector.db")) as connection:
+        observations = connection.execute(
+            "SELECT COUNT(*) FROM observations"
+        ).fetchone()[0]
+        snapshots = connection.execute(
+            "SELECT COUNT(*) FROM observation_snapshots"
+        ).fetchone()[0]
+
+    assert observations == 0
+    assert snapshots == 0
     assert calls == 0

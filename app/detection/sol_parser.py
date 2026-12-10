@@ -531,7 +531,11 @@ def get_trade_summary(
         "tx_fee_sol": float(trade["tx_fee_sol"]),
         "token_amount": float(delta),
         "token_decimals": decimals,
-        "program": "pump.fun",
+        "program": (
+            "pump_amm"
+            if trade["program_id"] == PUMP_AMM_PROGRAM_ID
+            else "pump.fun"
+        ),
         "post_trade_state": post_trade_state,
     }
 

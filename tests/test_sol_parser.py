@@ -480,3 +480,4 @@ def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():
     assert summary["sol_amount"] == 0.1
     assert summary["token_amount"] == 0.25
     assert summary["token_decimals"] == 6
+    assert summary["program"] == "pump_amm"

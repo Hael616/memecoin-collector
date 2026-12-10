@@ -127,7 +127,25 @@ class OnChainTokenStateSource:
             state = decode_bonding_curve(
                 base64.b64decode(encoded), token_decimals=token_decimals
             )
-            if state is not None and state["liquidity_sol"] <= Decimal("1000000"):
+            # Closed or unrelated accounts decode as all-zero reserves; they
+            # must not be cached as the curve or they mask the real price.
+            if (
+                state is None
+                or state["virtual_token_reserves"] == 0
+                or state["virtual_sol_reserves"] == 0
+            ):
+                continue
+            # Mint supply is authoritative and survives curve migration, while
+            # the curve account's copy can be zeroed.
+            if metadata is not None:
+                total_supply_ui = Decimal(metadata["supply"]) / (
+                    Decimal(10) ** token_decimals
+                )
+                state["token_total_supply"] = metadata["supply"]
+                state["token_total_supply_ui"] = total_supply_ui
+                if state.get("price_sol") is not None:
+                    state["market_cap_sol"] = total_supply_ui * state["price_sol"]
+            if state["liquidity_sol"] <= Decimal("1000000"):
                 state["source"] = "solana"
                 state["raw_reference"] = {
                     "bonding_curve_account": address,

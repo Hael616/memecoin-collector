@@ -4,6 +4,7 @@ from decimal import Decimal
 import httpx
 
 from app.sources.market_data import MarketDataLayer
+from app.sources.pumpfun import release_observation
 
 
 class FakeOnChain:
@@ -75,5 +76,31 @@ def test_refresh_keeps_onchain_values_and_stop_clears_state():
             await layer.stop_tracking("mint")
 
         assert layer.get_current_state("mint") == {}
+
+    asyncio.run(scenario())
+
+
+def test_shared_mint_tracking_survives_until_last_observation_finishes():
+    async def scenario():
+        layer = make_layer()
+        first = asyncio.create_task(asyncio.sleep(3600))
+        second = asyncio.create_task(asyncio.sleep(3600))
+        active = {"mint": {first, second}}
+
+        release_observation(first, "mint", layer, active)
+        await asyncio.sleep(0)
+
+        # The second observation still needs the shared refresh poller.
+        assert active["mint"] == {second}
+        assert layer.onchain.forgotten == []
+
+        release_observation(second, "mint", layer, active)
+        await asyncio.sleep(0)
+
+        assert "mint" not in active
+        assert layer.onchain.forgotten == ["mint"]
+
+        second.cancel()
+        await asyncio.gather(second, return_exceptions=True)
 
     asyncio.run(scenario())
