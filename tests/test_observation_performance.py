@@ -153,6 +153,7 @@ def test_unpriced_entry_is_excluded_from_return_aggregates(tmp_path: Path):
     report = build_report(tmp_path, [(10, None), (20, None), (30, None)])
 
     assert len(report.unpriced_entries) == 1
+    assert report.no_checkpoint_entries == ()
     assert report.priced_entries == ()
     assert report.mean_final_return_pct is None
     assert report.win_rate_pct is None
@@ -239,6 +240,24 @@ def test_entry_without_observation_window_is_marked_not_started(tmp_path: Path):
     assert performance.coverage_pct is None
     assert performance.window_complete is False
     assert "no observation window" in format_report(report)
+
+
+def test_window_with_no_checkpoints_is_not_called_unpriced(tmp_path: Path):
+    database = str(tmp_path / "collector.db")
+    repository = TradeRepository(database)
+    make_entry(repository)
+    trade = repository.get_trades("wallet")[0]
+    repository.start_observation(trade, 30)
+
+    report = load_performance(database, "wallet", intervals=(10, 20, 30))
+    performance = report.entries[0]
+
+    assert performance.window_started is True
+    assert performance.observed_checkpoints == 0
+    assert performance.is_priced is False
+    assert len(report.no_checkpoint_entries) == 1
+    assert report.unpriced_entries == ()
+    assert "no checkpoints captured" in format_report(report)
 
 
 def test_report_dict_is_json_serializable(tmp_path: Path):

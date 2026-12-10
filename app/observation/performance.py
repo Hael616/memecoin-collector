@@ -239,7 +239,17 @@ class PerformanceReport:
 
     @property
     def unpriced_entries(self) -> tuple[EntryPerformance, ...]:
-        return tuple(entry for entry in self.entries if not entry.is_priced)
+        return tuple(
+            entry
+            for entry in self.entries
+            if entry.observed_checkpoints > 0 and not entry.is_priced
+        )
+
+    @property
+    def no_checkpoint_entries(self) -> tuple[EntryPerformance, ...]:
+        return tuple(
+            entry for entry in self.entries if entry.observed_checkpoints == 0
+        )
 
     @property
     def complete_entries(self) -> tuple[EntryPerformance, ...]:
@@ -351,6 +361,7 @@ class PerformanceReport:
             "mints": self.mint_count,
             "priced_entries": len(self.priced_entries),
             "unpriced_entries": len(self.unpriced_entries),
+            "no_checkpoint_entries": len(self.no_checkpoint_entries),
             "complete_windows": len(self.complete_entries),
             "final_return_pct": {
                 "mean": _str(self.mean_final_return_pct),
@@ -394,6 +405,7 @@ class PerformanceReport:
                     "coverage_pct": _str(entry.coverage_pct),
                     "window_complete": entry.window_complete,
                     "window_started": entry.window_started,
+                    "no_checkpoints": entry.observed_checkpoints == 0,
                     "checkpoints": [
                         {
                             "elapsed_seconds": point.elapsed_seconds,
@@ -507,6 +519,12 @@ def _format_price(value: Decimal | None) -> str:
     return f"{value:.6g}"
 
 
+def _format_drawdown(value: Decimal | None) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:.2f}%"
+
+
 def _format_seconds(value: Decimal | None) -> str:
     if value is None:
         return "n/a"
@@ -523,7 +541,8 @@ def format_report(report: PerformanceReport) -> str:
     lines.append(
         f"  priced: {len(report.priced_entries)} "
         f"(complete windows: {len(report.complete_entries)}) / "
-        f"unpriced: {len(report.unpriced_entries)}"
+        f"unpriced: {len(report.unpriced_entries)} / "
+        f"no checkpoints: {len(report.no_checkpoint_entries)}"
     )
     lines.append(
         "  final return: "
@@ -570,11 +589,17 @@ def format_report(report: PerformanceReport) -> str:
                 f"mfe={_format_pct(entry.max_return_pct)} "
                 f"mae={_format_pct(entry.min_return_pct)} "
                 f"peak@{peak_label} "
-                f"dd={_format_pct(entry.max_drawdown_pct)}"
+                f"dd={_format_drawdown(entry.max_drawdown_pct)}"
             )
             if not entry.window_started:
                 lines.append(
                     "    no observation window (entry was not observed)"
+                )
+                continue
+            if entry.observed_checkpoints == 0:
+                lines.append(
+                    "    no checkpoints captured "
+                    "(position closed before the first interval)"
                 )
                 continue
             lines.append(
