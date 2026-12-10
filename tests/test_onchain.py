@@ -3,7 +3,9 @@ import base64
 import struct
 from decimal import Decimal
 
-from app.config import PUMP_PROGRAM_ID
+from app.config import PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID, WSOL_MINT
+from app.detection.amm_parser import POOL_DISCRIMINATOR
+from app.detection.base58 import base58_decode
 from app.sources.onchain import (
     LAMPORTS_PER_SOL,
     OnChainTokenStateSource,
@@ -176,3 +178,138 @@ def test_zeroed_curve_candidate_is_skipped():
     assert state is not None
     assert state["virtual_sol_reserves"] == 30_000_000_000
     assert source._selected_accounts["mint"] == "live"
+
+
+AMM_BASE_MINT = "AhDD6unAYkm43KRS3X55KUcEupUQGctHoAWP1FJRLyXN"
+AMM_POOL = "2vqbgb4gDGf7Jn4HMNHuTs5ohVyNBBHUMVzLiNcGUAsy"
+AMM_BASE_VAULT = "ALNYooYjFUWESkTpeZKN6HU4heVQxbiiDfsy9kbFXC3a"
+AMM_QUOTE_VAULT = "Hc6Pcphy8VbTpJQJTMuYtk7Xtsx8XzkKfsu48V69XPwd"
+
+
+def build_pool_account(*, quote_mint: str = WSOL_MINT) -> bytes:
+    data = bytearray(301)
+    data[:8] = POOL_DISCRIMINATOR
+    data[43:75] = base58_decode(AMM_BASE_MINT)
+    data[75:107] = base58_decode(quote_mint)
+    data[139:171] = base58_decode(AMM_BASE_VAULT)
+    data[171:203] = base58_decode(AMM_QUOTE_VAULT)
+    return bytes(data)
+
+
+class _AmmClient:
+    def __init__(self, *, quote_mint: str = WSOL_MINT):
+        self.pool_data = build_pool_account(quote_mint=quote_mint)
+        self.mint_supply = 1_000_000_000 * 10**6
+
+    async def post(self, url, json, timeout):
+        method = json["method"]
+        if method == "getAccountInfo":
+            address = json["params"][0]
+            encoding = json["params"][1]["encoding"]
+            if address == AMM_BASE_MINT and encoding == "jsonParsed":
+                return _FakeResponse(
+                    {
+                        "result": {
+                            "value": {
+                                "data": {
+                                    "parsed": {
+                                        "info": {
+                                            "decimals": 6,
+                                            "supply": str(self.mint_supply),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                )
+            if address == AMM_POOL:
+                return _FakeResponse(
+                    {
+                        "result": {
+                            "value": {
+                                "owner": PUMP_AMM_PROGRAM_ID,
+                                "data": [
+                                    base64.b64encode(self.pool_data).decode()
+                                ],
+                            }
+                        }
+                    }
+                )
+            return _FakeResponse({"result": {"value": None}})
+
+        if method == "getMultipleAccounts":
+            values = []
+            for address in json["params"][0]:
+                if address == AMM_BASE_VAULT:
+                    values.append(
+                        {
+                            "data": {
+                                "parsed": {
+                                    "info": {
+                                        "mint": AMM_BASE_MINT,
+                                        "tokenAmount": {
+                                            "amount": "1000000000000",
+                                            "decimals": 6,
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    )
+                elif address == AMM_QUOTE_VAULT:
+                    values.append(
+                        {
+                            "data": {
+                                "parsed": {
+                                    "info": {
+                                        "mint": WSOL_MINT,
+                                        "tokenAmount": {
+                                            "amount": "2000000000",
+                                            "decimals": 9,
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    )
+                else:
+                    values.append(None)
+            return _FakeResponse({"result": {"value": values}})
+
+        raise AssertionError(f"unexpected method {method}")
+
+
+def test_amm_pool_state_uses_vault_reserves():
+    source = OnChainTokenStateSource()
+
+    state = asyncio.run(
+        source.get_state(
+            AMM_BASE_MINT, _AmmClient(), [], pool_address=AMM_POOL
+        )
+    )
+
+    assert state is not None
+    assert state["price_sol"] == Decimal("0.000002")
+    assert state["liquidity_sol"] == Decimal("4")
+    assert state["market_cap_sol"] == Decimal("2000")
+    assert state["source"] == "solana"
+    assert source._selected_pools[AMM_BASE_MINT] == AMM_POOL
+
+
+def test_amm_pool_state_rejects_non_wsol_quote():
+    source = OnChainTokenStateSource()
+
+    state = asyncio.run(
+        source.get_state(
+            AMM_BASE_MINT,
+            _AmmClient(
+                quote_mint="3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh"
+            ),
+            [],
+            pool_address=AMM_POOL,
+        )
+    )
+
+    assert state is None
+    assert AMM_BASE_MINT not in source._selected_pools

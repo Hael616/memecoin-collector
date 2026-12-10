@@ -8,7 +8,13 @@ from typing import Any
 
 import httpx
 
-from app.config import PUMP_PROGRAM_ID, SOLANA_RPC_URL
+from app.config import (
+    PUMP_AMM_PROGRAM_ID,
+    PUMP_PROGRAM_ID,
+    SOLANA_RPC_URL,
+    WSOL_MINT,
+)
+from app.detection.amm_parser import decode_amm_pool
 
 LAMPORTS_PER_SOL = Decimal("1000000000")
 PUMP_TOKEN_DECIMALS = 6
@@ -51,6 +57,7 @@ def decode_bonding_curve(
 class OnChainTokenStateSource:
     def __init__(self):
         self._selected_accounts: dict[str, str] = {}
+        self._selected_pools: dict[str, str] = {}
         self._mint_metadata: dict[str, dict[str, int]] = {}
 
     async def _get_account(
@@ -68,6 +75,47 @@ class OnChainTokenStateSource:
         response = await client.post(SOLANA_RPC_URL, json=payload, timeout=10.0)
         response.raise_for_status()
         return response.json().get("result", {}).get("value")
+
+    async def _get_multiple_accounts(
+        self,
+        addresses: list[str],
+        client: httpx.AsyncClient,
+        *,
+        encoding: str = "jsonParsed",
+    ) -> list[dict[str, Any] | None] | None:
+        payload = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getMultipleAccounts",
+            "params": [
+                addresses,
+                {"encoding": encoding, "commitment": "confirmed"},
+            ],
+        }
+        try:
+            response = await client.post(
+                SOLANA_RPC_URL, json=payload, timeout=10.0
+            )
+            response.raise_for_status()
+            result = response.json().get("result") or {}
+        except (httpx.HTTPError, ValueError):
+            return None
+        values = result.get("value")
+        return values if isinstance(values, list) else None
+
+    @staticmethod
+    def _token_account_amount(
+        account: dict[str, Any] | None, mint: str
+    ) -> tuple[int, int] | None:
+        parsed = (account or {}).get("data", {}).get("parsed") or {}
+        info = parsed.get("info") or {}
+        if info.get("mint") != mint:
+            return None
+        token_amount = info.get("tokenAmount") or {}
+        try:
+            return int(token_amount["amount"]), int(token_amount["decimals"])
+        except (KeyError, TypeError, ValueError):
+            return None
 
     async def get_mint_metadata(
         self, mint: str, client: httpx.AsyncClient
@@ -96,13 +144,85 @@ class OnChainTokenStateSource:
 
     def forget(self, mint: str) -> None:
         self._selected_accounts.pop(mint, None)
+        self._selected_pools.pop(mint, None)
         self._mint_metadata.pop(mint, None)
+
+    async def _get_amm_state(
+        self,
+        mint: str,
+        pool_address: str,
+        client: httpx.AsyncClient,
+        metadata: dict[str, int] | None,
+    ) -> dict[str, Any] | None:
+        try:
+            account = await self._get_account(pool_address, client)
+        except (httpx.HTTPError, ValueError):
+            return None
+        if not account or account.get("owner") != PUMP_AMM_PROGRAM_ID:
+            return None
+
+        encoded = (account.get("data") or [None])[0]
+        if not encoded:
+            return None
+        pool = decode_amm_pool(base64.b64decode(encoded))
+        if (
+            pool is None
+            or pool["base_mint"] != mint
+            or pool["quote_mint"] != WSOL_MINT
+        ):
+            return None
+
+        vaults = await self._get_multiple_accounts(
+            [pool["base_vault"], pool["quote_vault"]], client
+        )
+        if not vaults or len(vaults) < 2:
+            return None
+        base = self._token_account_amount(vaults[0], mint)
+        quote = self._token_account_amount(vaults[1], WSOL_MINT)
+        if base is None or quote is None:
+            return None
+
+        base_raw, base_decimals = base
+        quote_raw, quote_decimals = quote
+        base_reserves = Decimal(base_raw) / (Decimal(10) ** base_decimals)
+        quote_reserves = Decimal(quote_raw) / (Decimal(10) ** quote_decimals)
+        if base_reserves <= 0 or quote_reserves <= 0:
+            return None
+
+        price_sol = quote_reserves / base_reserves
+        state: dict[str, Any] = {
+            "token_decimals": base_decimals,
+            "price_sol": price_sol,
+            "liquidity_sol": quote_reserves * 2,
+            "base_reserves": base_reserves,
+            "quote_reserves": quote_reserves,
+            "amm_pool": pool_address,
+            "source": "solana",
+            "raw_reference": {
+                "amm_pool": pool_address,
+                "base_vault": pool["base_vault"],
+                "quote_vault": pool["quote_vault"],
+                "mint": mint,
+            },
+        }
+        if metadata is not None:
+            total_supply_ui = Decimal(metadata["supply"]) / (
+                Decimal(10) ** metadata["decimals"]
+            )
+            state["token_total_supply"] = metadata["supply"]
+            state["token_total_supply_ui"] = total_supply_ui
+            state["market_cap_sol"] = total_supply_ui * price_sol
+
+        self._selected_pools[mint] = pool_address
+        return state
 
     async def get_state(
         self,
         mint: str,
         client: httpx.AsyncClient,
         account_candidates: list[str] | None = None,
+        *,
+        pool_address: str | None = None,
     ) -> dict[str, Any] | None:
         async def inspect(address: str):
             try:
@@ -114,6 +234,16 @@ class OnChainTokenStateSource:
         token_decimals = (
             metadata["decimals"] if metadata is not None else PUMP_TOKEN_DECIMALS
         )
+
+        pool = pool_address or self._selected_pools.get(mint)
+        if pool:
+            amm_state = await self._get_amm_state(
+                mint, pool, client, metadata
+            )
+            if amm_state is not None:
+                return amm_state
+            if self._selected_pools.get(mint) == pool:
+                self._selected_pools.pop(mint, None)
 
         selected = self._selected_accounts.get(mint)
         addresses = [selected] if selected else (account_candidates or [])

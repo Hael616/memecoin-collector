@@ -3,9 +3,10 @@ import struct
 from dataclasses import dataclass
 from decimal import Decimal
 
+from app.detection.base58 import base58_encode
+
 LAMPORTS_PER_SOL = Decimal("1000000000")
 TRADE_EVENT_DISCRIMINATOR = bytes.fromhex("bddb7fd34ee661ee")
-_BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _MIN_TRADE_EVENT_SIZE = 225
 
 
@@ -27,16 +28,6 @@ class PumpTradeEvent:
     creator: str
     creator_fee_basis_points: int
     creator_fee: int
-
-
-def _base58_encode(value: bytes) -> str:
-    number = int.from_bytes(value, "big")
-    encoded = ""
-    while number:
-        number, remainder = divmod(number, 58)
-        encoded = _BASE58_ALPHABET[remainder] + encoded
-    padding = len(value) - len(value.lstrip(b"\x00"))
-    return "1" * padding + encoded
 
 
 def _decode_program_data(log: str) -> bytes | None:
@@ -77,20 +68,20 @@ def parse_trade_events(log_messages: list[str] | None) -> list[PumpTradeEvent]:
 
         events.append(
             PumpTradeEvent(
-                mint=_base58_encode(raw[8:40]),
+                mint=base58_encode(raw[8:40]),
                 sol_amount=sol_amount,
                 token_amount=token_amount,
                 is_buy=is_buy,
-                user=_base58_encode(raw[57:89]),
+                user=base58_encode(raw[57:89]),
                 timestamp=timestamp,
                 virtual_sol_reserves=virtual_sol,
                 virtual_token_reserves=virtual_token,
                 real_sol_reserves=real_sol,
                 real_token_reserves=real_token,
-                fee_recipient=_base58_encode(raw[129:161]),
+                fee_recipient=base58_encode(raw[129:161]),
                 fee_basis_points=fee_basis_points,
                 fee=fee,
-                creator=_base58_encode(raw[177:209]),
+                creator=base58_encode(raw[177:209]),
                 creator_fee_basis_points=creator_fee_basis_points,
                 creator_fee=creator_fee,
             )

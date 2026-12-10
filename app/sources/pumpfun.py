@@ -129,6 +129,7 @@ async def process_signature(
             trade.mint,
             http_client,
             account_candidates,
+            pool_address=summary.get("pool_address"),
         )
         try:
             entry_state = market_data.get_current_state(trade.mint)

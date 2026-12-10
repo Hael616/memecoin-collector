@@ -180,6 +180,7 @@ class MarketDataLayer:
         self._current: dict[str, dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._last_supplementary: dict[str, float] = {}
+        self._pool_addresses: dict[str, str] = {}
 
     async def _get_supplementary_state(
         self, mint: str, client: httpx.AsyncClient
@@ -233,7 +234,10 @@ class MarketDataLayer:
         account_candidates: list[str],
     ) -> None:
         onchain_state = await self.onchain.get_state(
-            mint, client, account_candidates
+            mint,
+            client,
+            account_candidates,
+            pool_address=self._pool_addresses.get(mint),
         )
         current = self._current.setdefault(mint, {})
         if onchain_state:
@@ -351,7 +355,11 @@ class MarketDataLayer:
         mint: str,
         client: httpx.AsyncClient,
         account_candidates: list[str],
+        *,
+        pool_address: str | None = None,
     ) -> None:
+        if pool_address:
+            self._pool_addresses[mint] = pool_address
         await self._refresh(mint, client, account_candidates)
         existing = self._tasks.get(mint)
         if existing is not None and not existing.done():
@@ -369,6 +377,7 @@ class MarketDataLayer:
             await asyncio.gather(task, return_exceptions=True)
         self._current.pop(mint, None)
         self._last_supplementary.pop(mint, None)
+        self._pool_addresses.pop(mint, None)
         self.onchain.forget(mint)
 
     async def get_state(self, mint: str, client: httpx.AsyncClient) -> dict[str, Any]:

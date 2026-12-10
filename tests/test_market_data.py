@@ -11,8 +11,12 @@ class FakeOnChain:
     def __init__(self, state: dict | None = None):
         self.state = state
         self.forgotten: list[str] = []
+        self.pool_addresses: list[str | None] = []
 
-    async def get_state(self, mint, client, account_candidates):
+    async def get_state(
+        self, mint, client, account_candidates, *, pool_address=None
+    ):
+        self.pool_addresses.append(pool_address)
         return self.state
 
     def forget(self, mint: str) -> None:
@@ -102,5 +106,23 @@ def test_shared_mint_tracking_survives_until_last_observation_finishes():
 
         second.cancel()
         await asyncio.gather(second, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_amm_pool_address_is_passed_to_onchain_reads_and_cleared():
+    async def scenario():
+        layer = make_layer({"price_sol": Decimal("0.25")})
+        async with httpx.AsyncClient() as client:
+            await layer.start_tracking(
+                "mint", client, [], pool_address="pool-address"
+            )
+            assert set(layer.onchain.pool_addresses) == {"pool-address"}
+            assert layer._pool_addresses["mint"] == "pool-address"
+
+            await layer.stop_tracking("mint")
+
+        assert layer._pool_addresses == {}
+        assert layer.get_current_state("mint") == {}
 
     asyncio.run(scenario())

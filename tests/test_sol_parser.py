@@ -1,5 +1,6 @@
 import base64
 import struct
+from decimal import Decimal
 
 from app.detection.sol_parser import (
     decode_u64_at_offset,
@@ -423,6 +424,12 @@ def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():
     wallet = "wallet123"
     mint = "mint123"
     amm_program_id = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+    wsol = "So11111111111111111111111111111111111111112"
+    pool = "pool-account"
+    base_vault = "base-vault"
+    quote_vault = "quote-vault"
+    base_raw = 1_000_000 * 10**6
+    quote_raw = 2 * 10**9
     transaction = {
         "meta": {
             "logMessages": [
@@ -439,14 +446,28 @@ def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():
                                     "authority": wallet,
                                     "source": "wsol-account",
                                     "destination": "fee-account",
-                                    "mint": "So11111111111111111111111111111111111111112",
+                                    "mint": wsol,
                                     "tokenAmount": {
                                         "amount": "100000000",
                                         "decimals": 9,
                                     },
                                 },
                             }
-                        }
+                        },
+                        {
+                            "programId": amm_program_id,
+                            "accounts": [
+                                pool,
+                                wallet,
+                                "global-config",
+                                mint,
+                                wsol,
+                                "user-base",
+                                "user-quote",
+                                base_vault,
+                                quote_vault,
+                            ],
+                        },
                     ]
                 }
             ],
@@ -456,7 +477,19 @@ def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():
                     "mint": mint,
                     "accountIndex": 1,
                     "uiTokenAmount": {"amount": "350000", "decimals": 6},
-                }
+                },
+                {
+                    "owner": "pool-authority",
+                    "mint": mint,
+                    "accountIndex": 2,
+                    "uiTokenAmount": {"amount": str(base_raw), "decimals": 6},
+                },
+                {
+                    "owner": "pool-authority",
+                    "mint": wsol,
+                    "accountIndex": 3,
+                    "uiTokenAmount": {"amount": str(quote_raw), "decimals": 9},
+                },
             ],
             "preTokenBalances": [
                 {
@@ -468,7 +501,12 @@ def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():
             ],
         },
         "message": {
-            "accountKeys": [amm_program_id],
+            "accountKeys": [
+                amm_program_id,
+                "wallet-token-account",
+                base_vault,
+                quote_vault,
+            ],
             "instructions": [{"programId": amm_program_id}],
         },
     }
@@ -481,3 +519,6 @@ def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():
     assert summary["token_amount"] == 0.25
     assert summary["token_decimals"] == 6
     assert summary["program"] == "pump_amm"
+    assert summary["pool_address"] == pool
+    assert summary["post_trade_state"]["price_sol"] == Decimal("0.000002")
+    assert summary["post_trade_state"]["liquidity_sol"] == Decimal("4")

@@ -1,7 +1,11 @@
 import base64
 from decimal import Decimal
 
-from app.config import PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID
+from app.config import PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID, WSOL_MINT
+from app.detection.amm_parser import (
+    amm_post_trade_state,
+    find_amm_pool_accounts,
+)
 from app.detection.pump_event import (
     PumpTradeEvent,
     parse_trade_events,
@@ -9,7 +13,6 @@ from app.detection.pump_event import (
 )
 
 LAMPORTS_PER_SOL = 1_000_000_000
-WSOL_MINT = "So11111111111111111111111111111111111111112"
 PUMP_PROGRAM_IDS = {PUMP_PROGRAM_ID, PUMP_AMM_PROGRAM_ID}
 
 
@@ -516,6 +519,23 @@ def get_trade_summary(
         trade_event_state(event, decimals) if event is not None else None
     )
 
+    pool_address = None
+    if (
+        post_trade_state is None
+        and trade["program_id"] == PUMP_AMM_PROGRAM_ID
+    ):
+        pool_accounts = find_amm_pool_accounts(
+            transaction, trade["token_mint"]
+        )
+        if (
+            pool_accounts is not None
+            and pool_accounts["quote_mint"] == WSOL_MINT
+        ):
+            pool_address = pool_accounts["pool"]
+            post_trade_state = amm_post_trade_state(
+                transaction, pool_accounts
+            )
+
     return {
         "signature": signature or transaction.get("signature") or "",
         "timestamp": (
@@ -537,6 +557,7 @@ def get_trade_summary(
             else "pump.fun"
         ),
         "post_trade_state": post_trade_state,
+        "pool_address": pool_address,
     }
 
 

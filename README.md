@@ -24,19 +24,22 @@ SOL is the canonical unit. Token prices, market caps, and liquidity are derived
 entirely on-chain, so collection does not depend on any external market-data
 provider:
 
-- `price_sol` — SOL per UI token: `virtual_sol_reserves / virtual_token_reserves`
-  after applying SOL (9) and token (mint account) decimals.
+- `price_sol` — SOL per UI token. On the bonding curve this is
+  `virtual_sol_reserves / virtual_token_reserves`; on PumpSwap it is
+  `quote_vault / base_vault`. SOL (9) and token (mint account) decimals are
+  applied first.
 - `market_cap_sol` — `token_total_supply_ui * price_sol`.
-- `liquidity_sol` — `2 * virtual_sol_reserves` while the token is on the bonding
-  curve.
+- `liquidity_sol` — `2 *` the SOL side reserves (virtual SOL on the curve,
+  quote vault on PumpSwap).
 - `token_price_sol_at_entry` — the wallet's curve fill:
   `sol_spent / token_amount`.
 - `token_price_sol_at_entry_gross` — the all-in fill including Pump.fun fees:
   `(sol_spent + fee_sol) / token_amount`.
 
-Entry snapshots use the Pump.fun `TradeEvent` emitted by the buy transaction for
-the exact post-trade curve state. This avoids comparing the fill to a curve
-snapshot read seconds later, after other trades have moved the price.
+Entry snapshots use the transaction itself for the exact post-trade state:
+Pump.fun's `TradeEvent` on the bonding curve, and the PumpSwap pool vault
+balances for AMM buys. This avoids comparing the fill to a snapshot read
+seconds later, after other trades have moved the price.
 
 Pump.fun trade rows keep three SOL bases:
 
@@ -173,7 +176,8 @@ Run the suite with the virtual environment:
 ```
 
 Tests cover transaction parsing, entry snapshots, on-chain curve decoding,
-observation scheduling, market-data lifecycle, and wallet performance.
+observation scheduling, market-data lifecycle, PumpSwap pool state, and wallet
+performance.
 
 ## Layout
 
@@ -193,7 +197,10 @@ observation scheduling, market-data lifecycle, and wallet performance.
 ## Current limitations
 
 - Watches one wallet at a time.
-- Supports Pump.fun and Pump AMM trades only.
+- Supports Pump.fun and Pump AMM (PumpSwap) trades only.
+- PumpSwap SOL pricing requires a WSOL-quoted pool. For token/token pools the
+  wallet's SOL execution price is still recorded, but post-trade pool price and
+  market cap cannot be derived from reserves alone.
 - Rows written before the gross/fee/net accounting migration cannot recover the
   buy-side fee; the report falls back to the curve amount and marks those
   estimates as such.
