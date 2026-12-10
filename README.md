@@ -101,6 +101,7 @@ All settings are read from the environment through `app/config.py`
 | `DATABASE_PATH` | `data/memecoin_collector.db` | SQLite database path |
 | `OBSERVATION_SECONDS` | `180` | Total post-entry observation window |
 | `OBSERVATION_INTERVAL_SECONDS` | `10` | Spacing between checkpoints |
+| `OBSERVE_AFTER_SELL` | `1` | Keep observing the token after the wallet sells |
 | `SIGNATURE_BACKFILL_SECONDS` | `0` | Signature polling interval; `0` disables it |
 | `SIGNATURE_BACKFILL_LIMIT` | `50` | Signatures fetched per backfill poll |
 | `RPC_RATE_LIMIT_COOLDOWN_SECONDS` | `30` | Cooldown after an RPC rate-limit response |
@@ -113,7 +114,9 @@ All settings are read from the environment through `app/config.py`
 
 Checkpoints default to 10, 20, ..., 180 seconds after the entry transaction
 time. The list is derived from `OBSERVATION_SECONDS` and
-`OBSERVATION_INTERVAL_SECONDS`.
+`OBSERVATION_INTERVAL_SECONDS`. By default the window keeps running after a
+sell so post-entry behavior is not censored by the exit; set
+`OBSERVE_AFTER_SELL=0` to stop at the sell.
 
 ## Run
 
@@ -183,6 +186,9 @@ worst excursion (MFE/MAE), time to peak, max drawdown, checkpoint coverage,
 and per-horizon averages. Entries with no observation window (for example a
 historical backfill) are listed as not observed instead of being scored.
 Non-WSOL AMM pools have no SOL checkpoint price and are counted as unpriced.
+Complete and truncated windows are reported separately, and each entry shows
+when the wallet exited, so holding-period returns are not confused with
+full-window token behavior.
 
 ## Tests
 

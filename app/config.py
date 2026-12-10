@@ -39,6 +39,11 @@ OBSERVATION_INTERVALS = tuple(
         OBSERVATION_INTERVAL_SECONDS,
     )
 )
+# Keep observing the token after the wallet sells, so post-entry behavior is
+# not censored by the exit. Set OBSERVE_AFTER_SELL=0 to stop at the sell.
+OBSERVE_AFTER_SELL = os.getenv(
+    "OBSERVE_AFTER_SELL", "1"
+).strip().lower() not in {"0", "false", "no", "off"}
 
 BITQUERY_GRAPHQL_URL = os.getenv(
     "BITQUERY_GRAPHQL_URL", "https://streaming.bitquery.io/graphql"

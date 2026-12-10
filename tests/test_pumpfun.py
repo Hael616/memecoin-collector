@@ -49,3 +49,49 @@ def test_resolved_signature_is_not_requeued(monkeypatch):
 
     assert "sig" not in scheduled
     assert failed == {}
+
+
+class FakeMarketData:
+    def __init__(self):
+        self.stopped: list[str] = []
+
+    async def stop_tracking(self, mint: str) -> None:
+        self.stopped.append(mint)
+
+
+def test_sell_keeps_observation_running_when_enabled():
+    async def scenario():
+        market = FakeMarketData()
+        task = asyncio.create_task(asyncio.sleep(3600))
+        active = {"mint": {task}}
+
+        await pumpfun.handle_sell_observation(
+            "mint", market, active, observe_after_sell=True
+        )
+
+        assert active["mint"] == {task}
+        assert not task.done()
+        assert market.stopped == []
+
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_sell_stops_observation_when_disabled():
+    async def scenario():
+        market = FakeMarketData()
+        task = asyncio.create_task(asyncio.sleep(3600))
+        active = {"mint": {task}}
+
+        await pumpfun.handle_sell_observation(
+            "mint", market, active, observe_after_sell=False
+        )
+        await asyncio.gather(task, return_exceptions=True)
+
+        assert "mint" not in active
+        assert task.cancelled()
+        assert market.stopped == ["mint"]
+
+    asyncio.run(scenario())

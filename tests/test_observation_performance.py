@@ -75,6 +75,26 @@ def add_checkpoint(
     )
 
 
+def add_sell(
+    repository: TradeRepository,
+    *,
+    mint: str = "mint-1",
+    elapsed_seconds: int = 10,
+    signature: str = "sell-1",
+) -> None:
+    repository.save_trade(
+        Trade(
+            signature=signature,
+            timestamp=int(ENTRY_TIME.timestamp()) + elapsed_seconds,
+            wallet="wallet",
+            side="sell",
+            mint=mint,
+            sol_amount=0.5,
+            token_amount=-0.5,
+        )
+    )
+
+
 def build_report(
     tmp_path: Path,
     prices: list[tuple[int, float | None]],
@@ -111,6 +131,8 @@ def test_rising_path_metrics(tmp_path: Path):
     assert performance.max_drawdown_pct == Decimal("-5.0")
     assert performance.window_complete is True
     assert performance.coverage_pct == Decimal("100")
+    assert performance.exit_elapsed_seconds is None
+    assert performance.exited_before_window is False
     assert report.win_rate_pct == Decimal("100")
     assert report.reached_positive_pct == Decimal("100")
 
@@ -258,6 +280,69 @@ def test_window_with_no_checkpoints_is_not_called_unpriced(tmp_path: Path):
     assert len(report.no_checkpoint_entries) == 1
     assert report.unpriced_entries == ()
     assert "no checkpoints captured" in format_report(report)
+
+
+def test_sell_before_window_marks_truncated_cohort(tmp_path: Path):
+    database = str(tmp_path / "collector.db")
+    repository = TradeRepository(database)
+    entry = make_entry(repository, signature="entry-1", mint="mint-1")
+    add_checkpoint(repository, entry, 10, 1.1)
+    add_sell(repository, mint="mint-1", elapsed_seconds=10)
+
+    report = load_performance(database, "wallet", intervals=(10, 20, 30))
+    performance = report.entries[0]
+
+    assert performance.window_seconds == 30
+    assert performance.exit_elapsed_seconds == 10
+    assert performance.exited_before_window is True
+    assert len(report.truncated_entries) == 1
+    assert report.complete_stats.entries == 0
+    assert report.truncated_stats.entries == 1
+    assert report.truncated_stats.mean_final_return_pct == Decimal("10.0")
+    assert report.exited_count == 1
+
+
+def test_sell_after_window_end_is_not_truncated(tmp_path: Path):
+    database = str(tmp_path / "collector.db")
+    repository = TradeRepository(database)
+    entry = make_entry(repository, signature="entry-1", mint="mint-1")
+    for elapsed, price in ((10, 1.1), (20, 1.2), (30, 1.15)):
+        add_checkpoint(repository, entry, elapsed, price)
+    add_sell(repository, mint="mint-1", elapsed_seconds=45)
+
+    report = load_performance(database, "wallet", intervals=(10, 20, 30))
+    performance = report.entries[0]
+
+    assert performance.exit_elapsed_seconds == 45
+    assert performance.exited_before_window is False
+    assert performance.window_complete is True
+    assert len(report.complete_entries) == 1
+    assert report.truncated_entries == ()
+    assert report.exited_count == 0
+
+
+def test_cohorts_split_complete_and_truncated_returns(tmp_path: Path):
+    database = str(tmp_path / "collector.db")
+    repository = TradeRepository(database)
+    complete = make_entry(repository, signature="complete", mint="mint-a")
+    truncated = make_entry(repository, signature="truncated", mint="mint-b")
+    for elapsed in (10, 20, 30):
+        add_checkpoint(repository, complete, elapsed, 1.1)
+    add_checkpoint(repository, truncated, 10, 0.95)
+    add_sell(
+        repository,
+        mint="mint-b",
+        elapsed_seconds=10,
+        signature="sell-truncated",
+    )
+
+    report = load_performance(database, "wallet", intervals=(10, 20, 30))
+
+    assert report.complete_stats.entries == 1
+    assert report.complete_stats.mean_final_return_pct == Decimal("10.0")
+    assert report.truncated_stats.entries == 1
+    assert report.truncated_stats.mean_final_return_pct == Decimal("-5.0")
+    assert report.exited_count == 1
 
 
 def test_report_dict_is_json_serializable(tmp_path: Path):

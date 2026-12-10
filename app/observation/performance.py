@@ -23,6 +23,7 @@ from app.config import DATABASE_PATH, OBSERVATION_INTERVALS, WALLET_ADDRESS
 from app.database.repositories import TradeRepository
 from app.models.entry_snapshot import EntrySnapshot
 from app.models.observation import ObservationSnapshot
+from app.models.trade import Trade
 
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
@@ -91,6 +92,14 @@ class EntryPerformance:
     last_observed_elapsed: int | None
     expected_checkpoints: int
     window_started: bool
+    window_seconds: int | None = None
+    exit_elapsed_seconds: int | None = None
+
+    @property
+    def exited_before_window(self) -> bool:
+        if self.exit_elapsed_seconds is None or self.window_seconds is None:
+            return False
+        return self.exit_elapsed_seconds < self.window_seconds
 
     @property
     def is_priced(self) -> bool:
@@ -166,6 +175,7 @@ def build_entry_performance(
     expected_intervals: Sequence[int],
     program: str = "unknown",
     window_started: bool = True,
+    exit_elapsed_seconds: int | None = None,
 ) -> EntryPerformance:
     basis = entry_basis_price(entry)
     spot = _decimal(entry.token_price_sol_at_entry)
@@ -218,6 +228,10 @@ def build_entry_performance(
         last_observed_elapsed=last_observed,
         expected_checkpoints=len(expected_intervals),
         window_started=window_started,
+        window_seconds=(
+            max(expected_intervals) if expected_intervals else None
+        ),
+        exit_elapsed_seconds=exit_elapsed_seconds,
     )
 
 
@@ -227,6 +241,66 @@ class HorizonStats:
     count: int
     mean_return_pct: Decimal
     median_return_pct: Decimal
+
+
+@dataclass(frozen=True)
+class CohortStats:
+    entries: int
+    priced: int
+    mean_final_return_pct: Decimal | None
+    median_final_return_pct: Decimal | None
+    mean_max_return_pct: Decimal | None
+    mean_min_return_pct: Decimal | None
+    win_rate_pct: Decimal | None
+
+    def to_dict(self) -> dict[str, Any]:
+        def _str(value: Decimal | None) -> str | None:
+            return None if value is None else str(value)
+
+        return {
+            "entries": self.entries,
+            "priced": self.priced,
+            "final_return_pct": {
+                "mean": _str(self.mean_final_return_pct),
+                "median": _str(self.median_final_return_pct),
+            },
+            "max_return_pct": _str(self.mean_max_return_pct),
+            "min_return_pct": _str(self.mean_min_return_pct),
+            "win_rate_pct": _str(self.win_rate_pct),
+        }
+
+
+def _cohort(entries: Sequence[EntryPerformance]) -> CohortStats:
+    priced = [entry for entry in entries if entry.is_priced]
+    finals = [
+        entry.final_return_pct
+        for entry in priced
+        if entry.final_return_pct is not None
+    ]
+    maxes = [
+        entry.max_return_pct
+        for entry in priced
+        if entry.max_return_pct is not None
+    ]
+    mins = [
+        entry.min_return_pct
+        for entry in priced
+        if entry.min_return_pct is not None
+    ]
+    wins = sum(1 for entry in priced if entry.is_win)
+    return CohortStats(
+        entries=len(entries),
+        priced=len(priced),
+        mean_final_return_pct=_mean(finals),
+        median_final_return_pct=_median(finals),
+        mean_max_return_pct=_mean(maxes),
+        mean_min_return_pct=_mean(mins),
+        win_rate_pct=(
+            Decimal(wins) / Decimal(len(priced)) * HUNDRED
+            if priced
+            else None
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -254,6 +328,26 @@ class PerformanceReport:
     @property
     def complete_entries(self) -> tuple[EntryPerformance, ...]:
         return tuple(entry for entry in self.entries if entry.window_complete)
+
+    @property
+    def truncated_entries(self) -> tuple[EntryPerformance, ...]:
+        return tuple(
+            entry
+            for entry in self.entries
+            if entry.window_started and not entry.window_complete
+        )
+
+    @property
+    def exited_count(self) -> int:
+        return sum(1 for entry in self.entries if entry.exited_before_window)
+
+    @property
+    def complete_stats(self) -> CohortStats:
+        return _cohort(self.complete_entries)
+
+    @property
+    def truncated_stats(self) -> CohortStats:
+        return _cohort(self.truncated_entries)
 
     @property
     def mint_count(self) -> int:
@@ -363,6 +457,11 @@ class PerformanceReport:
             "unpriced_entries": len(self.unpriced_entries),
             "no_checkpoint_entries": len(self.no_checkpoint_entries),
             "complete_windows": len(self.complete_entries),
+            "exited_before_window": self.exited_count,
+            "cohorts": {
+                "complete": self.complete_stats.to_dict(),
+                "truncated": self.truncated_stats.to_dict(),
+            },
             "final_return_pct": {
                 "mean": _str(self.mean_final_return_pct),
                 "median": _str(self.median_final_return_pct),
@@ -406,6 +505,9 @@ class PerformanceReport:
                     "window_complete": entry.window_complete,
                     "window_started": entry.window_started,
                     "no_checkpoints": entry.observed_checkpoints == 0,
+                    "window_seconds": entry.window_seconds,
+                    "exit_elapsed_seconds": entry.exit_elapsed_seconds,
+                    "exited_before_window": entry.exited_before_window,
                     "checkpoints": [
                         {
                             "elapsed_seconds": point.elapsed_seconds,
@@ -444,10 +546,12 @@ def summarize_entries(
     *,
     programs: dict[str, str] | None = None,
     durations: dict[str, int] | None = None,
+    exits: dict[str, int] | None = None,
     intervals: Sequence[int] | None = None,
 ) -> PerformanceReport:
     programs = programs or {}
     durations = durations or {}
+    exits = exits or {}
     performances: list[EntryPerformance] = []
     for entry in entries:
         signature = entry.transaction_signature
@@ -464,9 +568,38 @@ def summarize_entries(
                 ),
                 program=programs.get(signature, "unknown"),
                 window_started=window_started,
+                exit_elapsed_seconds=exits.get(signature),
             )
         )
     return PerformanceReport(entries=tuple(performances))
+
+
+def _exit_elapsed_by_entry(
+    entries: Iterable[EntrySnapshot], trades: Iterable[Trade]
+) -> dict[str, int]:
+    """Elapsed seconds from each entry to the first later sell of that mint."""
+    sells: dict[str, list[int]] = defaultdict(list)
+    for trade in trades:
+        if (
+            getattr(trade, "side", None) == "sell"
+            and getattr(trade, "timestamp", None) is not None
+        ):
+            sells[trade.mint].append(int(trade.timestamp))
+    for timestamps in sells.values():
+        timestamps.sort()
+
+    exits: dict[str, int] = {}
+    for entry in entries:
+        if entry.transaction_time is None:
+            continue
+        entry_timestamp = int(entry.transaction_time.timestamp())
+        for timestamp in sells.get(entry.token_mint, []):
+            if timestamp >= entry_timestamp:
+                exits[entry.transaction_signature] = max(
+                    0, timestamp - entry_timestamp
+                )
+                break
+    return exits
 
 
 def load_performance(
@@ -478,11 +611,10 @@ def load_performance(
     repository = TradeRepository(database_path)
     entries = repository.get_entry_snapshots(wallet)
     observations = repository.get_observation_snapshots(wallet=wallet)
-    programs = {
-        trade.signature: trade.program
-        for trade in repository.get_trades(wallet)
-    }
+    trades = repository.get_trades(wallet)
+    programs = {trade.signature: trade.program for trade in trades}
     durations = repository.get_observation_durations(wallet)
+    exits = _exit_elapsed_by_entry(entries, trades)
 
     by_entry: dict[str, list[ObservationSnapshot]] = defaultdict(list)
     for observation in observations:
@@ -493,6 +625,7 @@ def load_performance(
         by_entry,
         programs=programs,
         durations=durations,
+        exits=exits,
         intervals=intervals,
     )
 
@@ -564,6 +697,22 @@ def format_report(report: PerformanceReport) -> str:
         f"reached positive: {_format_rate(report.reached_positive_pct)}"
     )
 
+    if report.entries:
+        lines.append("  cohorts:")
+        for label, stats in (
+            ("complete", report.complete_stats),
+            ("truncated", report.truncated_stats),
+        ):
+            lines.append(
+                f"    {label}: n={stats.entries} priced={stats.priced} "
+                f"final mean={_format_pct(stats.mean_final_return_pct)} "
+                f"median={_format_pct(stats.median_final_return_pct)} "
+                f"win={_format_rate(stats.win_rate_pct)}"
+            )
+        lines.append(
+            f"    exited before window end: {report.exited_count}"
+        )
+
     if report.horizons:
         lines.append("  by horizon:")
         for horizon in report.horizons:
@@ -591,6 +740,11 @@ def format_report(report: PerformanceReport) -> str:
                 f"peak@{peak_label} "
                 f"dd={_format_drawdown(entry.max_drawdown_pct)}"
             )
+            if entry.exit_elapsed_seconds is not None:
+                exit_label = f"T+{entry.exit_elapsed_seconds}s"
+                if entry.exited_before_window:
+                    exit_label += " (before window end)"
+                lines.append(f"    exit={exit_label}")
             if not entry.window_started:
                 lines.append(
                     "    no observation window (entry was not observed)"

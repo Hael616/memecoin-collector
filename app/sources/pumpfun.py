@@ -10,6 +10,7 @@ import websockets
 from app.config import (
     DATABASE_PATH,
     FAILED_SIGNATURE_RETRY_SECONDS,
+    OBSERVE_AFTER_SELL,
     SIGNATURE_BACKFILL_LIMIT,
     SIGNATURE_BACKFILL_SECONDS,
     SOLANA_WSS_URL,
@@ -196,12 +197,11 @@ async def process_signature(
             raise
 
     if trade.side == "sell":
-        sold_tasks = active_observations.pop(trade.mint, set())
-        for task in sold_tasks:
-            task.cancel()
-        await market_data.stop_tracking(trade.mint)
-        if sold_tasks:
-            print(f"Stopped observation for sold mint {trade.mint}")
+        await handle_sell_observation(
+            trade.mint,
+            market_data,
+            active_observations,
+        )
 
     if entry_snapshot is not None:
         async def collect_state(snapshot):
@@ -222,6 +222,33 @@ async def process_signature(
             )
         )
     return True
+
+
+async def handle_sell_observation(
+    mint: str,
+    market_data: MarketDataLayer,
+    active_observations: dict[str, set[asyncio.Task]],
+    *,
+    observe_after_sell: bool = OBSERVE_AFTER_SELL,
+) -> None:
+    """Decide whether a sell ends the token's observation window.
+
+    The collector measures post-entry token behavior, so by default the
+    remaining checkpoints still run after the wallet exits. Set
+    OBSERVE_AFTER_SELL=0 to stop at the sell and free the poller early.
+    """
+    tasks = active_observations.get(mint, set())
+    if observe_after_sell:
+        if tasks:
+            print(f"Observation continues after sell for mint {mint}")
+        return
+
+    active_observations.pop(mint, None)
+    for task in tasks:
+        task.cancel()
+    await market_data.stop_tracking(mint)
+    if tasks:
+        print(f"Stopped observation for sold mint {mint}")
 
 
 def release_observation(
