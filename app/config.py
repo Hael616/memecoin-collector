@@ -11,7 +11,20 @@ SOLANA_WSS_URL = os.getenv(
     "wss://api.mainnet.solana.com",
 )
 
+def parse_wallet_addresses(value: str | None) -> tuple[str, ...]:
+    """Parse a comma-separated wallet list, dropping empty entries."""
+    return tuple(
+        wallet.strip() for wallet in (value or "").split(",") if wallet.strip()
+    )
+
+
 WALLET_ADDRESS = os.getenv("WALLET_ADDRESS")
+_configured_wallets = parse_wallet_addresses(os.getenv("WALLET_ADDRESSES"))
+WALLET_ADDRESSES = _configured_wallets or (
+    (WALLET_ADDRESS,) if WALLET_ADDRESS else ()
+)
+if WALLET_ADDRESS is None and WALLET_ADDRESSES:
+    WALLET_ADDRESS = WALLET_ADDRESSES[0]
 DATABASE_PATH = os.getenv("DATABASE_PATH", "data/memecoin_collector.db")
 OBSERVATION_SECONDS = int(os.getenv("OBSERVATION_SECONDS", "180"))
 OBSERVATION_INTERVAL_SECONDS = int(os.getenv("OBSERVATION_INTERVAL_SECONDS", "10"))

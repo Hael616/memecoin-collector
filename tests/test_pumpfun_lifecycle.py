@@ -135,6 +135,7 @@ async def run_process(
         observation_tasks=observation_tasks,
         active_observations=active_observations,
         rpc_slots=asyncio.Semaphore(1),
+        wallet_addresses=("wallet",),
     )
     return result, repository, market_data, observation_tasks, active_observations
 
@@ -438,6 +439,7 @@ def test_backfill_schedules_only_unscheduled_signatures(monkeypatch):
                 rpc_slots=asyncio.Semaphore(1),
                 scheduled_signatures=scheduled,
                 failed_signatures=failed,
+                wallets=("wallet",),
             )
         await asyncio.sleep(0)
         if transaction_tasks:
@@ -450,3 +452,100 @@ def test_backfill_schedules_only_unscheduled_signatures(monkeypatch):
     assert processed == ["a"]
     assert "b" not in scheduled
     assert scheduled == {"c"}
+
+
+def test_process_signature_tries_multiple_wallets(monkeypatch):
+    async def fake_observe(entry, repository, collect_state):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(pumpfun, "observe_entry", fake_observe)
+    transaction = make_transaction()
+    summary = make_summary(wallet="wallet-b")
+    seen: list[str] = []
+
+    async def fake_get_transaction(signature, client):
+        return transaction, 1
+
+    def fake_summary(transaction, wallet_address, signature=None):
+        seen.append(wallet_address)
+        return None if wallet_address == "wallet-a" else summary
+
+    monkeypatch.setattr(
+        pumpfun, "get_transaction_with_retries", fake_get_transaction
+    )
+    monkeypatch.setattr(pumpfun, "get_trade_summary", fake_summary)
+    repository = FakeRepository()
+    market_data = FakeMarketData()
+
+    async def scenario():
+        active: dict[str, set[asyncio.Task]] = {}
+        result = await pumpfun.process_signature(
+            "sig",
+            0.0,
+            0.0,
+            http_client=object(),
+            repository=repository,
+            market_data=market_data,
+            observation_tasks=set(),
+            active_observations=active,
+            rpc_slots=asyncio.Semaphore(1),
+            wallet_addresses=("wallet-a", "wallet-b"),
+        )
+        assert result is True
+        assert seen == ["wallet-a", "wallet-b"]
+        assert repository.trades[0].wallet == "wallet-b"
+        await cancel_observations(active)
+
+    asyncio.run(scenario())
+
+
+def test_backfill_queries_each_wallet(monkeypatch):
+    calls: list[str] = []
+    processed: list[tuple[str, tuple[str, ...]]] = []
+    pass_number = {"value": 0}
+    transaction_tasks: set[asyncio.Task] = set()
+
+    async def fake_recent_signatures(wallet_address, client, *, limit=50):
+        calls.append(wallet_address)
+        pass_number["value"] += 1
+        if pass_number["value"] > 2:
+            raise asyncio.CancelledError
+        return [{"signature": f"sig-{wallet_address}"}]
+
+    async def fake_process_signature(signature, *args, **kwargs):
+        processed.append((signature, kwargs["wallet_addresses"]))
+        return True
+
+    monkeypatch.setattr(
+        pumpfun, "get_recent_signatures", fake_recent_signatures
+    )
+    monkeypatch.setattr(pumpfun, "process_signature", fake_process_signature)
+    monkeypatch.setattr(pumpfun, "SIGNATURE_BACKFILL_SECONDS", 0)
+
+    async def scenario():
+        with pytest.raises(asyncio.CancelledError):
+            await pumpfun.backfill_signatures(
+                http_client=object(),
+                repository=FakeRepository(),
+                market_data=FakeMarketData(),
+                observation_tasks=set(),
+                transaction_tasks=transaction_tasks,
+                active_observations={},
+                rpc_slots=asyncio.Semaphore(1),
+                scheduled_signatures=set(),
+                failed_signatures={},
+                wallets=("wallet-a", "wallet-b"),
+            )
+        await asyncio.sleep(0)
+        if transaction_tasks:
+            await asyncio.gather(
+                *transaction_tasks, return_exceptions=True
+            )
+
+    asyncio.run(scenario())
+
+    assert calls == ["wallet-a", "wallet-b", "wallet-a"]
+    assert processed == [
+        ("sig-wallet-a", ("wallet-a",)),
+        ("sig-wallet-b", ("wallet-b",)),
+    ]

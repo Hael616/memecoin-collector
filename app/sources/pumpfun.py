@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
 from functools import partial
@@ -16,6 +17,7 @@ from app.config import (
     SIGNATURE_BACKFILL_SECONDS,
     SOLANA_WSS_URL,
     WALLET_ADDRESS,
+    WALLET_ADDRESSES,
 )
 from app.database.repositories import TradeRepository
 from app.detection.amm_parser import (
@@ -84,6 +86,7 @@ async def process_signature(
     observation_tasks: set[asyncio.Task],
     active_observations: dict[str, set[asyncio.Task]],
     rpc_slots: asyncio.Semaphore,
+    wallet_addresses: Sequence[str] | None = None,
 ) -> bool:
     async with rpc_slots:
         transaction, attempts = await get_transaction_with_retries(
@@ -97,11 +100,22 @@ async def process_signature(
         return False
 
     rpc_finished = time.monotonic()
-    summary = get_trade_summary(
-        transaction,
-        WALLET_ADDRESS,
-        signature=signature,
+    wallets = (
+        tuple(wallet_addresses)
+        if wallet_addresses
+        else ((WALLET_ADDRESS,) if WALLET_ADDRESS else ())
     )
+    summary = None
+    for wallet_address in wallets:
+        candidate = get_trade_summary(
+            transaction,
+            wallet_address,
+            signature=signature,
+        )
+        if candidate is not None:
+            summary = candidate
+            if candidate.get("mint"):
+                break
     parser_finished = time.monotonic()
     if summary is None or not summary.get("mint"):
         if summary is not None and not summary.get("mint"):
@@ -333,52 +347,57 @@ async def backfill_signatures(
     rpc_slots: asyncio.Semaphore,
     scheduled_signatures: set[str],
     failed_signatures: dict[str, float],
+    wallets: Sequence[str] = WALLET_ADDRESSES,
 ) -> None:
     while True:
-        recent = await get_recent_signatures(
-            WALLET_ADDRESS, http_client, limit=SIGNATURE_BACKFILL_LIMIT
-        )
-        # getSignaturesForAddress returns newest first; replay oldest first so
-        # buys are scheduled before the sells that close them.
-        for item in reversed(recent):
-            signature = item.get("signature")
-            if (
-                not signature
-                or signature in scheduled_signatures
-                or repository.has_trade(signature)
-                or failed_signatures.get(signature, 0) > time.monotonic()
-            ):
-                continue
-            scheduled_signatures.add(signature)
-            task = asyncio.create_task(
-                process_signature(
-                    signature,
-                    time.time(),
-                    time.monotonic(),
-                    http_client=http_client,
-                    repository=repository,
-                    market_data=market_data,
-                    observation_tasks=observation_tasks,
-                    active_observations=active_observations,
-                    rpc_slots=rpc_slots,
-                )
+        for wallet_address in wallets:
+            recent = await get_recent_signatures(
+                wallet_address,
+                http_client,
+                limit=SIGNATURE_BACKFILL_LIMIT,
             )
-            transaction_tasks.add(task)
-            task.add_done_callback(transaction_tasks.discard)
-            task.add_done_callback(
-                partial(
-                    release_signature,
-                    signature=signature,
-                    scheduled_signatures=scheduled_signatures,
-                    failed_signatures=failed_signatures,
+            # getSignaturesForAddress returns newest first; replay oldest first
+            # so buys are scheduled before the sells that close them.
+            for item in reversed(recent):
+                signature = item.get("signature")
+                if (
+                    not signature
+                    or signature in scheduled_signatures
+                    or repository.has_trade(signature)
+                    or failed_signatures.get(signature, 0) > time.monotonic()
+                ):
+                    continue
+                scheduled_signatures.add(signature)
+                task = asyncio.create_task(
+                    process_signature(
+                        signature,
+                        time.time(),
+                        time.monotonic(),
+                        http_client=http_client,
+                        repository=repository,
+                        market_data=market_data,
+                        observation_tasks=observation_tasks,
+                        active_observations=active_observations,
+                        rpc_slots=rpc_slots,
+                        wallet_addresses=(wallet_address,),
+                    )
                 )
-            )
+                transaction_tasks.add(task)
+                task.add_done_callback(transaction_tasks.discard)
+                task.add_done_callback(
+                    partial(
+                        release_signature,
+                        signature=signature,
+                        scheduled_signatures=scheduled_signatures,
+                        failed_signatures=failed_signatures,
+                    )
+                )
         await asyncio.sleep(SIGNATURE_BACKFILL_SECONDS)
 
 
 async def monitor_wallet():
-    if not WALLET_ADDRESS:
-        raise ValueError("WALLET_ADDRESS is not configured")
+    if not WALLET_ADDRESSES:
+        raise ValueError("WALLET_ADDRESSES is not configured")
 
     repository = TradeRepository(DATABASE_PATH)
     market_data = MarketDataLayer()
@@ -396,7 +415,7 @@ async def monitor_wallet():
                     "id": 1,
                     "method": "logsSubscribe",
                     "params": [
-                        {"mentions": [WALLET_ADDRESS]},
+                        {"mentions": list(WALLET_ADDRESSES)},
                         {"commitment": "confirmed"},
                     ],
                 }
@@ -406,7 +425,10 @@ async def monitor_wallet():
 
                 print("Subscription response:")
                 print(response)
-                print("Watching configured wallet")
+                print(
+                    f"Watching {len(WALLET_ADDRESSES)} configured "
+                    f"{'wallet' if len(WALLET_ADDRESSES) == 1 else 'wallets'}"
+                )
                 rpc_slots = asyncio.Semaphore(2)
                 transaction_tasks: set[asyncio.Task] = set()
                 scheduled_signatures: set[str] = set()
@@ -424,6 +446,7 @@ async def monitor_wallet():
                             rpc_slots=rpc_slots,
                             scheduled_signatures=scheduled_signatures,
                             failed_signatures=failed_signatures,
+                            wallets=WALLET_ADDRESSES,
                         )
                     )
 
@@ -462,6 +485,7 @@ async def monitor_wallet():
                                 observation_tasks=observation_tasks,
                                 active_observations=active_observations,
                                 rpc_slots=rpc_slots,
+                                wallet_addresses=WALLET_ADDRESSES,
                             )
                         )
                         transaction_tasks.add(task)

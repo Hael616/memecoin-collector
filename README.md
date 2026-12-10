@@ -1,12 +1,13 @@
 # Solana memecoin collector
 
-A Python service that watches a single Solana wallet for Pump.fun and Pump AMM
-trades, stores each trade and buy entry, and records how the token behaves
+A Python service that watches one or more Solana wallets for Pump.fun and Pump
+AMM trades, stores each trade and buy entry, and records how the token behaves
 after the buy.
 
 ## What it does
 
-1. Subscribes to Solana `logsSubscribe` for the configured wallet over WebSocket.
+1. Subscribes to Solana `logsSubscribe` for the configured wallets over
+   WebSocket.
 2. Filters Pump.fun / Pump AMM buy and sell instructions and fetches the full
    transaction over RPC.
 3. Parses the trade into a normalized `Trade` (mint, side, SOL amount, token
@@ -98,7 +99,8 @@ All settings are read from the environment through `app/config.py`
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `WALLET_ADDRESS` | none (required) | Wallet to monitor |
+| `WALLET_ADDRESS` | none | Wallet to monitor (single-wallet shorthand) |
+| `WALLET_ADDRESSES` | none | Comma-separated wallets; falls back to `WALLET_ADDRESS` |
 | `SOLANA_RPC_URL` | `https://api.mainnet.solana.com` | HTTP RPC endpoint |
 | `SOLANA_WSS_URL` | `wss://api.mainnet.solana.com` | WebSocket RPC endpoint |
 | `DATABASE_PATH` | `data/memecoin_collector.db` | SQLite database path |
@@ -237,7 +239,9 @@ performance, wallet performance, and the legacy-database migration.
 
 ## Current limitations
 
-- Watches one wallet at a time.
+- Watches one or more wallets from a comma-separated list.
+- One trade row is stored per signature. If two watched wallets trade the same
+  transaction, it is attributed to the first matching wallet.
 - Supports Pump.fun and Pump AMM (PumpSwap) trades only.
 - PumpSwap pools quoted in a non-SOL asset need an external quote/SOL rate:
   the quote asset's deepest WSOL pair is used, with a USD/SOL fallback. The

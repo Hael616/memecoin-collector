@@ -19,7 +19,12 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Iterable, Sequence
 
-from app.config import DATABASE_PATH, OBSERVATION_INTERVALS, WALLET_ADDRESS
+from app.config import (
+    DATABASE_PATH,
+    OBSERVATION_INTERVALS,
+    WALLET_ADDRESS,
+    WALLET_ADDRESSES,
+)
 from app.database.repositories import TradeRepository
 from app.models.entry_snapshot import EntrySnapshot
 from app.models.observation import ObservationSnapshot
@@ -27,6 +32,7 @@ from app.models.trade import Trade
 
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
+_DEFAULT_WALLET = WALLET_ADDRESS if len(WALLET_ADDRESSES) <= 1 else None
 
 
 def _decimal(value: object) -> Decimal | None:
@@ -790,8 +796,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--wallet",
-        default=WALLET_ADDRESS,
-        help="Wallet to report; defaults to the configured wallet.",
+        default=_DEFAULT_WALLET,
+        help=(
+            "Wallet to report; defaults to the configured wallet, or all "
+            "configured wallets when several are configured."
+        ),
     )
     parser.add_argument(
         "--json",

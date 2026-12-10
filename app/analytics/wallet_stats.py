@@ -18,13 +18,14 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal
 
-from app.config import DATABASE_PATH, WALLET_ADDRESS
+from app.config import DATABASE_PATH, WALLET_ADDRESS, WALLET_ADDRESSES
 from app.database.repositories import TradeRepository
 from app.models.trade import Trade
 
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
 _DUST = Decimal("0.000000001")
+_DEFAULT_WALLET = WALLET_ADDRESS if len(WALLET_ADDRESSES) <= 1 else None
 
 
 def _decimal(value: object) -> Decimal:
@@ -460,8 +461,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--wallet",
-        default=WALLET_ADDRESS,
-        help="Wallet to report; defaults to the configured wallet.",
+        default=_DEFAULT_WALLET,
+        help=(
+            "Wallet to report; defaults to the configured wallet, or all "
+            "configured wallets when several are configured."
+        ),
     )
     parser.add_argument(
         "--json",
