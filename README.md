@@ -185,6 +185,21 @@ already inside gross/net. The report also shows PnL before network fees, and
 excludes sells that have no recorded buy from realized PnL. Temporary
 associated-token-account rent is not included.
 
+## Per-wallet table
+
+Compare all configured wallets side by side:
+
+```bash
+python -m app.analytics.wallet_table
+python -m app.analytics.wallet_table --json
+python -m app.analytics.wallet_table --database data/memecoin_collector.db
+```
+
+The table shows buys, sells, round trips, realized PnL, open and unmatched
+positions, plus entry count, priced/complete windows, final/MFE/MAE returns,
+and how many exits happened before the window ended. Wallets are labeled
+`wallet_1`, `wallet_2`, … so addresses are never printed.
+
 ## Post-entry performance
 
 Report how each bought token moved after entry:
