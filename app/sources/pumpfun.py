@@ -285,7 +285,6 @@ async def monitor_wallet():
     market_data = MarketDataLayer()
     observation_tasks = set()
     active_observations: dict[str, asyncio.Task] = {}
-    startup_signatures: set[str] | None = None
 
     for connection_attempt in range(3):
         try:
@@ -313,17 +312,6 @@ async def monitor_wallet():
                 transaction_tasks: set[asyncio.Task] = set()
                 scheduled_signatures: set[str] = set()
                 failed_signatures: dict[str, float] = {}
-                if startup_signatures is None:
-                    startup_signatures = {
-                        item.get("signature")
-                        for item in await get_recent_signatures(
-                            WALLET_ADDRESS,
-                            http_client,
-                            limit=SIGNATURE_BACKFILL_LIMIT,
-                        )
-                        if item.get("signature")
-                    }
-                scheduled_signatures.update(startup_signatures)
                 backfill_task = None
                 if SIGNATURE_BACKFILL_SECONDS > 0:
                     backfill_task = asyncio.create_task(
