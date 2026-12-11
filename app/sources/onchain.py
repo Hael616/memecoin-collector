@@ -12,10 +12,12 @@ from app.config import (
     DEXSCREENER_TOKEN_URL,
     PUMP_AMM_PROGRAM_ID,
     PUMP_PROGRAM_ID,
+    RAYDIUM_AMM_PROGRAM_ID,
     SOLANA_RPC_URL,
     WSOL_MINT,
 )
 from app.detection.amm_parser import decode_amm_pool
+from app.detection.raydium_amm import decode_raydium_amm_pool
 
 LAMPORTS_PER_SOL = Decimal("1000000000")
 PUMP_TOKEN_DECIMALS = 6
@@ -62,7 +64,10 @@ class OnChainTokenStateSource:
         self._selected_pools: dict[str, str] = {}
         self._mint_metadata: dict[str, dict[str, int]] = {}
         self._pool_lookup_cache: dict[str, tuple[float, str | None]] = {}
+        self._raydium_lookup_cache: dict[str, tuple[float, str | None]] = {}
         self._pool_discovery: dict[str, str] = {}
+        self._pool_protocols: dict[str, str] = {}
+        self._dex_pairs_cache: dict[str, tuple[float, list[dict] | None]] = {}
         self._gpa_supported: bool | None = None
 
     async def _get_account(
@@ -138,6 +143,26 @@ class OnChainTokenStateSource:
             return None
         return result if isinstance(result, list) else None
 
+    async def _get_dexscreener_pairs(
+        self, mint: str, client: httpx.AsyncClient
+    ) -> list[dict] | None:
+        now = asyncio.get_running_loop().time()
+        cached = self._dex_pairs_cache.get(mint)
+        if cached is not None and now - cached[0] < POOL_LOOKUP_RETRY_SECONDS:
+            return cached[1]
+        try:
+            response = await client.get(
+                DEXSCREENER_TOKEN_URL.format(mint), timeout=10.0
+            )
+            response.raise_for_status()
+            pairs = response.json()
+        except (httpx.HTTPError, ValueError):
+            pairs = None
+        if not isinstance(pairs, list):
+            pairs = None
+        self._dex_pairs_cache[mint] = (now, pairs)
+        return pairs
+
     async def find_pump_amm_pool(
         self, mint: str, client: httpx.AsyncClient
     ) -> str | None:
@@ -182,32 +207,84 @@ class OnChainTokenStateSource:
                 self._pool_discovery[mint] = "pump_amm_gpa"
 
         if pool is None:
-            try:
-                response = await client.get(
-                    DEXSCREENER_TOKEN_URL.format(mint), timeout=10.0
+            pairs = await self._get_dexscreener_pairs(mint, client)
+            candidates = [
+                pair
+                for pair in pairs or []
+                if pair.get("dexId") == "pumpswap"
+                and pair.get("pairAddress")
+            ]
+            if candidates:
+                best = max(
+                    candidates,
+                    key=lambda pair: float(
+                        (pair.get("liquidity") or {}).get("usd") or 0
+                    ),
                 )
-                response.raise_for_status()
-                pairs = response.json()
-            except (httpx.HTTPError, ValueError):
-                pairs = None
-            if isinstance(pairs, list):
-                candidates = [
-                    pair
-                    for pair in pairs
-                    if pair.get("dexId") == "pumpswap"
-                    and pair.get("pairAddress")
-                ]
-                if candidates:
-                    best = max(
-                        candidates,
-                        key=lambda pair: float(
-                            (pair.get("liquidity") or {}).get("usd") or 0
-                        ),
-                    )
-                    pool = best["pairAddress"]
-                    self._pool_discovery[mint] = "dexscreener"
+                pool = best["pairAddress"]
+                self._pool_discovery[mint] = "dexscreener"
 
         self._pool_lookup_cache[mint] = (now, pool)
+        if pool is not None:
+            self._pool_protocols[mint] = "pumpswap"
+        return pool
+
+    async def find_raydium_amm_pool(
+        self, mint: str, client: httpx.AsyncClient
+    ) -> str | None:
+        """Find a Raydium AMM v4 pool via DexScreener, verified on-chain later."""
+        now = asyncio.get_running_loop().time()
+        cached = self._raydium_lookup_cache.get(mint)
+        if cached is not None and now - cached[0] < POOL_LOOKUP_RETRY_SECONDS:
+            return cached[1]
+
+        pairs = await self._get_dexscreener_pairs(mint, client)
+        candidates = [
+            pair
+            for pair in pairs or []
+            if pair.get("dexId") == "raydium" and pair.get("pairAddress")
+        ]
+        wsol_quoted = [
+            pair
+            for pair in candidates
+            if (pair.get("quoteToken") or {}).get("address") == WSOL_MINT
+        ]
+        if wsol_quoted:
+            candidates = wsol_quoted
+
+        pool = None
+        if candidates:
+            ordered = sorted(
+                candidates,
+                key=lambda pair: float(
+                    (pair.get("liquidity") or {}).get("usd") or 0
+                ),
+                reverse=True,
+            )
+            for pair in ordered:
+                address = pair["pairAddress"]
+                try:
+                    account = await self._get_account(address, client)
+                except (httpx.HTTPError, ValueError):
+                    continue
+                if not account or account.get("owner") != RAYDIUM_AMM_PROGRAM_ID:
+                    continue
+                encoded = (account.get("data") or [None])[0]
+                if not encoded:
+                    continue
+                decoded = decode_raydium_amm_pool(base64.b64decode(encoded))
+                if decoded is None:
+                    continue
+                if mint not in (decoded["coin_mint"], decoded["pc_mint"]):
+                    continue
+                pool = address
+                break
+
+        if pool is not None:
+            self._pool_discovery[mint] = "dexscreener"
+            self._pool_protocols[mint] = "raydium_amm"
+
+        self._raydium_lookup_cache[mint] = (now, pool)
         return pool
 
     @staticmethod
@@ -254,7 +331,10 @@ class OnChainTokenStateSource:
         self._selected_pools.pop(mint, None)
         self._mint_metadata.pop(mint, None)
         self._pool_lookup_cache.pop(mint, None)
+        self._raydium_lookup_cache.pop(mint, None)
         self._pool_discovery.pop(mint, None)
+        self._pool_protocols.pop(mint, None)
+        self._dex_pairs_cache.pop(mint, None)
 
     async def _get_amm_state(
         self,
@@ -337,6 +417,95 @@ class OnChainTokenStateSource:
                 )
 
         self._selected_pools[mint] = pool_address
+        self._pool_protocols[mint] = "pumpswap"
+        return state
+
+    async def _get_raydium_amm_state(
+        self,
+        mint: str,
+        pool_address: str,
+        client: httpx.AsyncClient,
+        metadata: dict[str, int] | None,
+    ) -> dict[str, Any] | None:
+        try:
+            account = await self._get_account(pool_address, client)
+        except (httpx.HTTPError, ValueError):
+            return None
+        if not account or account.get("owner") != RAYDIUM_AMM_PROGRAM_ID:
+            return None
+
+        encoded = (account.get("data") or [None])[0]
+        if not encoded:
+            return None
+        pool = decode_raydium_amm_pool(base64.b64decode(encoded))
+        if pool is None:
+            return None
+
+        if pool["coin_mint"] == mint:
+            base_vault = pool["coin_vault"]
+            quote_vault = pool["pc_vault"]
+            quote_mint = pool["pc_mint"]
+        elif pool["pc_mint"] == mint:
+            base_vault = pool["pc_vault"]
+            quote_vault = pool["coin_vault"]
+            quote_mint = pool["coin_mint"]
+        else:
+            return None
+
+        vaults = await self._get_multiple_accounts(
+            [base_vault, quote_vault], client
+        )
+        if not vaults or len(vaults) < 2:
+            return None
+        base = self._token_account_amount(vaults[0], mint)
+        quote = self._token_account_amount(vaults[1], quote_mint)
+        if base is None or quote is None:
+            return None
+
+        base_raw, base_decimals = base
+        quote_raw, quote_decimals = quote
+        base_reserves = Decimal(base_raw) / (Decimal(10) ** base_decimals)
+        quote_reserves = Decimal(quote_raw) / (Decimal(10) ** quote_decimals)
+        if base_reserves <= 0 or quote_reserves <= 0:
+            return None
+
+        price_quote = quote_reserves / base_reserves
+        state: dict[str, Any] = {
+            "token_decimals": base_decimals,
+            "price_quote": price_quote,
+            "quote_mint": quote_mint,
+            "base_reserves": base_reserves,
+            "quote_reserves": quote_reserves,
+            "liquidity_quote": quote_reserves * 2,
+            "amm_pool": pool_address,
+            "source": "solana",
+            "raw_reference": {
+                "amm_pool": pool_address,
+                "base_vault": base_vault,
+                "quote_vault": quote_vault,
+                "mint": mint,
+                "protocol": "raydium_amm",
+                "pool_discovery": self._pool_discovery.get(
+                    mint, "dexscreener"
+                ),
+            },
+        }
+        if metadata is not None:
+            total_supply_ui = Decimal(metadata["supply"]) / (
+                Decimal(10) ** metadata["decimals"]
+            )
+            state["token_total_supply"] = metadata["supply"]
+            state["token_total_supply_ui"] = total_supply_ui
+        if quote_mint == WSOL_MINT:
+            state["price_sol"] = price_quote
+            state["liquidity_sol"] = quote_reserves * 2
+            if metadata is not None:
+                state["market_cap_sol"] = (
+                    state["token_total_supply_ui"] * price_quote
+                )
+
+        self._selected_pools[mint] = pool_address
+        self._pool_protocols[mint] = "raydium_amm"
         return state
 
     async def get_state(
@@ -360,13 +529,24 @@ class OnChainTokenStateSource:
 
         pool = pool_address or self._selected_pools.get(mint)
         if pool:
-            amm_state = await self._get_amm_state(
-                mint, pool, client, metadata
+            protocol = (
+                "pumpswap"
+                if pool_address
+                else self._pool_protocols.get(mint, "pumpswap")
             )
+            if protocol == "raydium_amm":
+                amm_state = await self._get_raydium_amm_state(
+                    mint, pool, client, metadata
+                )
+            else:
+                amm_state = await self._get_amm_state(
+                    mint, pool, client, metadata
+                )
             if amm_state is not None:
                 return amm_state
             if self._selected_pools.get(mint) == pool:
                 self._selected_pools.pop(mint, None)
+                self._pool_protocols.pop(mint, None)
 
         selected = self._selected_accounts.get(mint)
         addresses = [selected] if selected else (account_candidates or [])
@@ -401,15 +581,30 @@ class OnChainTokenStateSource:
 
             if state["bonding_curve_complete"]:
                 pool_address = await self.find_pump_amm_pool(mint, client)
+                protocol = "pumpswap"
+                if pool_address is None:
+                    pool_address = await self.find_raydium_amm_pool(
+                        mint, client
+                    )
+                    protocol = self._pool_protocols.get(
+                        mint, "raydium_amm"
+                    )
                 if pool_address:
                     self._selected_pools[mint] = pool_address
-                    amm_state = await self._get_amm_state(
-                        mint, pool_address, client, metadata
-                    )
+                    self._pool_protocols[mint] = protocol
+                    if protocol == "raydium_amm":
+                        amm_state = await self._get_raydium_amm_state(
+                            mint, pool_address, client, metadata
+                        )
+                    else:
+                        amm_state = await self._get_amm_state(
+                            mint, pool_address, client, metadata
+                        )
                     if amm_state is not None:
                         amm_state["bonding_curve_complete"] = True
                         return amm_state
                     self._selected_pools.pop(mint, None)
+                    self._pool_protocols.pop(mint, None)
 
                 # Never keep returning a frozen curve price after graduation.
                 # External enrichment may still fill USD price/market cap.

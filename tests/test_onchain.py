@@ -3,9 +3,21 @@ import base64
 import struct
 from decimal import Decimal
 
-from app.config import PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID, WSOL_MINT
+from app.config import (
+    PUMP_AMM_PROGRAM_ID,
+    PUMP_PROGRAM_ID,
+    RAYDIUM_AMM_PROGRAM_ID,
+    WSOL_MINT,
+)
 from app.detection.amm_parser import POOL_DISCRIMINATOR
 from app.detection.base58 import base58_decode
+from app.detection.raydium_amm import (
+    COIN_MINT_OFFSET,
+    COIN_VAULT_OFFSET,
+    MIN_POOL_SIZE,
+    PC_MINT_OFFSET,
+    PC_VAULT_OFFSET,
+)
 from app.sources.onchain import (
     LAMPORTS_PER_SOL,
     OnChainTokenStateSource,
@@ -490,3 +502,151 @@ def test_completed_curve_uses_dexscreener_pool_discovery():
     # The failed getProgramAccounts capability is remembered.
     asyncio.run(source.get_state(AMM_BASE_MINT, client))
     assert client.gpa_calls == 1
+
+
+RAYDIUM_POOL = "raydium-pool"
+
+
+def build_raydium_pool() -> bytes:
+    data = bytearray(MIN_POOL_SIZE)
+    data[COIN_VAULT_OFFSET : COIN_VAULT_OFFSET + 32] = base58_decode(
+        AMM_BASE_VAULT
+    )
+    data[PC_VAULT_OFFSET : PC_VAULT_OFFSET + 32] = base58_decode(
+        AMM_QUOTE_VAULT
+    )
+    data[COIN_MINT_OFFSET : COIN_MINT_OFFSET + 32] = base58_decode(
+        AMM_BASE_MINT
+    )
+    data[PC_MINT_OFFSET : PC_MINT_OFFSET + 32] = base58_decode(WSOL_MINT)
+    return bytes(data)
+
+
+class _RaydiumClient:
+    def __init__(self):
+        self.pool_data = build_raydium_pool()
+        self.mint_supply = 1_000_000_000 * 10**6
+        self.gpa_calls = 0
+        self.dex_pairs = [
+            {
+                "dexId": "raydium",
+                "pairAddress": RAYDIUM_POOL,
+                "baseToken": {"address": AMM_BASE_MINT},
+                "quoteToken": {"address": WSOL_MINT},
+                "liquidity": {"usd": 10_000},
+            }
+        ]
+
+    async def get(self, url, timeout):
+        return _FakeResponse(self.dex_pairs)
+
+    async def post(self, url, json, timeout):
+        method = json["method"]
+        if method == "getProgramAccounts":
+            self.gpa_calls += 1
+            return _FakeResponse({"result": []})
+        if method == "getAccountInfo":
+            address = json["params"][0]
+            encoding = json["params"][1]["encoding"]
+            if address == AMM_BASE_MINT and encoding == "jsonParsed":
+                return _FakeResponse(
+                    {
+                        "result": {
+                            "value": {
+                                "data": {
+                                    "parsed": {
+                                        "info": {
+                                            "decimals": 6,
+                                            "supply": str(self.mint_supply),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                )
+            if address == "curve-account" and encoding == "base64":
+                return _FakeResponse(
+                    {
+                        "result": {
+                            "value": {
+                                "owner": PUMP_PROGRAM_ID,
+                                "data": [
+                                    base64.b64encode(
+                                        build_completed_curve()
+                                    ).decode()
+                                ],
+                            }
+                        }
+                    }
+                )
+            if address == RAYDIUM_POOL:
+                return _FakeResponse(
+                    {
+                        "result": {
+                            "value": {
+                                "owner": RAYDIUM_AMM_PROGRAM_ID,
+                                "data": [
+                                    base64.b64encode(self.pool_data).decode()
+                                ],
+                            }
+                        }
+                    }
+                )
+            return _FakeResponse({"result": {"value": None}})
+        if method == "getMultipleAccounts":
+            values = []
+            for address in json["params"][0]:
+                if address == AMM_BASE_VAULT:
+                    values.append(
+                        {
+                            "data": {
+                                "parsed": {
+                                    "info": {
+                                        "mint": AMM_BASE_MINT,
+                                        "tokenAmount": {
+                                            "amount": "1000000000000",
+                                            "decimals": 6,
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    )
+                elif address == AMM_QUOTE_VAULT:
+                    values.append(
+                        {
+                            "data": {
+                                "parsed": {
+                                    "info": {
+                                        "mint": WSOL_MINT,
+                                        "tokenAmount": {
+                                            "amount": "2000000000",
+                                            "decimals": 9,
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    )
+                else:
+                    values.append(None)
+            return _FakeResponse({"result": {"value": values}})
+        raise AssertionError(f"unexpected method {method}")
+
+
+def test_completed_curve_falls_back_to_raydium_amm_pool():
+    client = _RaydiumClient()
+    source = OnChainTokenStateSource()
+
+    state = asyncio.run(
+        source.get_state(AMM_BASE_MINT, client, ["curve-account"])
+    )
+
+    assert state is not None
+    assert state["amm_pool"] == RAYDIUM_POOL
+    assert state["bonding_curve_complete"] is True
+    assert state["price_sol"] == Decimal("0.000002")
+    assert state["liquidity_sol"] == Decimal("4")
+    assert state["raw_reference"]["protocol"] == "raydium_amm"
+    assert source._pool_protocols[AMM_BASE_MINT] == "raydium_amm"
