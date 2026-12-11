@@ -1,4 +1,7 @@
-# Memecoin Collector
+# Solana memecoin collector
+
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 On-chain research collector for Solana wallets trading Pump.fun and graduated
 DEXs. It turns raw wallet activity into auditable trades, entry snapshots,
