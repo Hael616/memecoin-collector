@@ -21,6 +21,7 @@ from app.config import (
     WALLET_ADDRESSES,
 )
 from app.database.repositories import TradeRepository
+from app.database.wallets import watched_wallets
 from app.detection.amm_parser import (
     apply_quote_price_sol,
     apply_virtual_quote_reserves,
@@ -539,8 +540,9 @@ def subscription_requests(wallets: Sequence[str]) -> list[dict]:
 
 
 async def monitor_wallet():
-    if not WALLET_ADDRESSES:
-        raise ValueError("WALLET_ADDRESSES is not configured")
+    wallets = watched_wallets(DATABASE_PATH, WALLET_ADDRESSES)
+    if not wallets:
+        raise ValueError("No wallets configured")
 
     repository = TradeRepository(DATABASE_PATH)
     market_data = MarketDataLayer()
@@ -554,7 +556,7 @@ async def monitor_wallet():
                 websockets.connect(SOLANA_WSS_URL, open_timeout=10) as websocket,
             ):
                 subscription_wallets: dict[int, str] = {}
-                for request in subscription_requests(WALLET_ADDRESSES):
+                for request in subscription_requests(wallets):
                     await websocket.send(json.dumps(request))
                     response = json.loads(await websocket.recv())
                     if response.get("error") is not None:
@@ -591,7 +593,7 @@ async def monitor_wallet():
                             rpc_slots=rpc_slots,
                             scheduled_signatures=scheduled_signatures,
                             failed_signatures=failed_signatures,
-                            wallets=WALLET_ADDRESSES,
+                            wallets=wallets,
                         )
                     )
 

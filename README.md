@@ -173,6 +173,7 @@ The collector writes to `DATABASE_PATH` (default
 
 - `trades` — every parsed Pump.fun buy/sell
 - `raw_transactions` — raw RPC evidence keyed by signature, for replay/audit
+- `wallets` — discovered wallets admitted into the monitor
 - `entry_snapshots` — one immutable snapshot per buy
 - `observations` — observation window state per entry
 - `observation_snapshots` — token state and trade activity at each checkpoint
@@ -212,6 +213,24 @@ python -m app.database.reset --yes  # skip the prompt
 ```
 
 The `data/` directory and SQLite files are gitignored.
+
+## Fomo wallet discovery
+
+Fomo is a discovery/enrichment source, not a trade source. Import discovered
+wallets into the local registry; at startup the monitor merges them with
+`WALLET_ADDRESSES` and still verifies every trade from Solana data:
+
+```bash
+python -m app.sources.fomo --file wallets.json
+python -m app.sources.fomo --file wallets.txt
+python -m app.sources.fomo --list
+```
+
+JSON accepts a list of addresses, objects with `address`/`wallet` and optional
+`label`/`metadata`, or a `{"wallets": [...]}` wrapper. Text files accept one
+address per line, optionally `address,label`. Discovery metadata is stored
+separately in the `wallets` table; it is never treated as proof of a trade.
+Restart the collector to pick up newly imported wallets.
 
 ## Raw evidence and replay
 
@@ -330,11 +349,11 @@ legacy-database migration.
 | --- | --- |
 | `app/main.py` | Entry point; starts the wallet monitor |
 | `app/config.py` | Environment-driven settings and program IDs |
-| `app/sources/` | Solana RPC/WebSocket, Pump.fun, and market-data providers |
+| `app/sources/` | Solana RPC/WebSocket, Pump.fun, market data, and Fomo discovery |
 | `app/detection/` | Pump.fun instruction/log parsing and trade classification |
 | `app/observation/` | Post-entry checkpoint scheduling, capture, and performance reporting |
 | `app/snapshots/` | Entry snapshot construction |
-| `app/database/` | SQLite connection, repositories, replay, reset, and watch tools |
+| `app/database/` | SQLite connection, repositories, wallet registry, replay, reset, and watch tools |
 | `app/models/` | Dataclasses for trades, tokens, wallets, and snapshots |
 | `app/analytics/` | All-in wallet trading performance and reporting CLI |
 | `tests/` | Parser, snapshot, observation, market-data, and analytics tests |
