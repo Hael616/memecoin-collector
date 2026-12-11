@@ -1,6 +1,5 @@
 # Solana memecoin collector
 
-[![CI](https://github.com/Hael616/memecoin-collector/actions/workflows/ci.yml/badge.svg)](https://github.com/Hael616/memecoin-collector/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -435,7 +434,8 @@ Coverage:
 ```
 
 CI runs ruff and pytest with a 75% coverage floor on every push and pull
-request.
+request. The suite currently has 159 tests and 81% statement coverage when run
+locally with the commands above.
 
 Tests cover transaction parsing, entry snapshots, on-chain curve decoding,
 observation scheduling, market-data lifecycle, PumpSwap and Raydium pool state,
