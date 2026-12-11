@@ -115,6 +115,13 @@ async def observe_entry(
             
             # Cumulative activity from entry to this checkpoint, plus the
             # volume inside just this interval. Both are gross SOL flows.
+            market_data_time = state.get("market_data_time")
+            market_data_age_ms = None
+            if isinstance(market_data_time, datetime):
+                market_data_age_ms = round(
+                    (actual_time - market_data_time).total_seconds() * 1000,
+                    2,
+                )
             current_timestamp = entry_timestamp + elapsed_seconds
             activity = repository.get_activity_in_window(
                 mint=entry_snapshot.token_mint,
@@ -145,6 +152,8 @@ async def observe_entry(
                     token_mint=entry_snapshot.token_mint,
                     observed_at=actual_time,
                     target_at=target_time,
+                    market_data_time=market_data_time,
+                    market_data_age_ms=market_data_age_ms,
                     elapsed_seconds=elapsed_seconds,
                     price=state.get("price"),
                     market_cap=state.get("market_cap"),

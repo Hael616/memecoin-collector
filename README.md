@@ -181,6 +181,23 @@ SOL and token amounts are stored as decimal `TEXT` and handled with `Decimal`
 end to end. Opening a database that still has legacy `REAL` trade columns
 rewrites the `trades` table once, preserving each value's decimal text.
 
+## Timing and provenance
+
+Entry snapshots preserve the full detection chain separately:
+
+- `signature_received_at`
+- `retrieval_started_at`
+- `retrieval_completed_at`
+- `parsed_at`
+- `detected_at`
+- `observed_at`
+- `snapshot_created_at`
+
+Trade `latency_json` also records the derived retrieval, parser, detection, and
+signature-to-retrieval durations. Observations store `market_data_time` and
+`market_data_age_ms` alongside the checkpoint, so a value captured from a stale
+refresh is distinguishable from one captured at the target time.
+
 Inspect new checkpoints live:
 
 ```bash

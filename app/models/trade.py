@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Any
 
 
 def _decimal(value: object) -> Decimal | None:
@@ -19,7 +20,7 @@ class Trade:
     sol_amount: Decimal
     token_amount: Decimal
     program: str = "pump.fun"
-    latency_ms: dict[str, float] = field(default_factory=dict)
+    latency_ms: dict[str, Any] = field(default_factory=dict)
     token_decimals: int | None = None
     gross_sol: Decimal | None = None
     fee_sol: Decimal | None = None
@@ -28,7 +29,7 @@ class Trade:
 
     @classmethod
     def from_summary(
-        cls, summary: dict, *, latency_ms: dict[str, float] | None = None
+        cls, summary: dict, *, latency_ms: dict[str, Any] | None = None
     ) -> "Trade":
         return cls(
             signature=summary["signature"],

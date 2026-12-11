@@ -162,7 +162,11 @@ def test_observation_persists_cumulative_and_interval_activity(
         current[0] += timedelta(seconds=seconds)
 
     async def collect_state(_entry):
-        return {"price": "1", "source": "test"}
+        return {
+            "price": "1",
+            "source": "test",
+            "market_data_time": current[0] - timedelta(seconds=1),
+        }
 
     asyncio.run(
         observe_entry(
@@ -179,7 +183,8 @@ def test_observation_persists_cumulative_and_interval_activity(
         rows = connection.execute(
             "SELECT elapsed_seconds, buy_volume, sell_volume, "
             "interval_buy_volume, interval_sell_volume, interval_net_flow, "
-            "volume_basis, volume_source, volume_start_at, volume_end_at "
+            "volume_basis, volume_source, volume_start_at, volume_end_at, "
+            "market_data_time, market_data_age_ms "
             "FROM observation_snapshots ORDER BY elapsed_seconds"
         ).fetchall()
 
@@ -203,3 +208,8 @@ def test_observation_persists_cumulative_and_interval_activity(
     assert first["volume_end_at"] == (
         ENTRY_TIME + timedelta(seconds=10)
     ).isoformat()
+    assert first["market_data_time"] == (
+        ENTRY_TIME + timedelta(seconds=9)
+    ).isoformat()
+    assert first["market_data_age_ms"] == 1000.0
+    assert second["market_data_age_ms"] == 1000.0

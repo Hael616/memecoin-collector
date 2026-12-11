@@ -269,6 +269,22 @@ def test_process_signature_buy_saves_trade_and_entry(monkeypatch):
         assert len(repository.entries) == 1
         entry = repository.entries[0]
         assert entry.market_cap_sol_at_entry == Decimal("100.0")
+        assert entry.signature_received_at is not None
+        assert entry.retrieval_started_at is not None
+        assert entry.retrieval_completed_at is not None
+        assert entry.parsed_at is not None
+        assert entry.detected_at is not None
+        assert entry.snapshot_created_at >= entry.observed_at
+        assert entry.observed_at >= entry.detected_at
+        assert entry.detected_at >= entry.parsed_at
+        assert entry.parsed_at >= entry.retrieval_completed_at
+        assert entry.retrieval_completed_at >= entry.retrieval_started_at
+        assert entry.retrieval_started_at >= entry.signature_received_at
+        latency = repository.trades[0].latency_ms
+        assert latency["retrieval_started_at"] is not None
+        assert latency["parsed_at"] is not None
+        assert latency["detected_at"] is not None
+        assert latency["signature_to_retrieval_ms"] is not None
         assert runtime.started == [
             ("mint", ["account-a", "account-b"], "pool")
         ]

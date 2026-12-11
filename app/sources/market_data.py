@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -466,6 +467,8 @@ class MarketDataLayer:
             else:
                 current["liquidity"] = current["liquidity_sol"]
                 current["liquidity_unit"] = "SOL"
+
+        current["market_data_time"] = datetime.now(timezone.utc)
 
     async def _run(
         self,

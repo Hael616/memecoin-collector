@@ -142,6 +142,8 @@ class TradeRepository:
                 ("virtual_sol_reserves", "INTEGER"),
                 ("virtual_token_reserves", "INTEGER"),
                 ("target_at", "TEXT"),
+                ("market_data_time", "TEXT"),
+                ("market_data_age_ms", "REAL"),
                 ("buy_volume", "TEXT"),
                 ("sell_volume", "TEXT"),
                 ("total_volume", "TEXT"),
@@ -194,6 +196,11 @@ class TradeRepository:
                 ("token_price_sol_at_entry_gross", "TEXT"),
                 ("market_cap_sol_at_entry", "TEXT"),
                 ("liquidity_sol_at_entry", "TEXT"),
+                ("signature_received_at", "TEXT"),
+                ("retrieval_started_at", "TEXT"),
+                ("retrieval_completed_at", "TEXT"),
+                ("parsed_at", "TEXT"),
+                ("detected_at", "TEXT"),
             ):
                 if column not in entry_columns:
                     connection.execute(
@@ -400,6 +407,7 @@ class TradeRepository:
                 """
                 INSERT INTO observation_snapshots (
                     entry_snapshot_id, wallet_address, token_mint, observed_at, target_at,
+                    market_data_time, market_data_age_ms,
                     elapsed_seconds, price, market_cap, market_cap_sol, liquidity,
                     liquidity_unit, liquidity_sol, price_sol, bonding_curve_complete,
                     virtual_sol_reserves, virtual_token_reserves, source,
@@ -410,7 +418,7 @@ class TradeRepository:
                     interval_buy_count, interval_sell_count,
                     volume_basis, volume_source, volume_start_at, volume_end_at,
                     raw_reference_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(entry_snapshot_id, elapsed_seconds) DO NOTHING
                 """,
                 (
@@ -419,6 +427,12 @@ class TradeRepository:
                     snapshot.token_mint,
                     snapshot.observed_at.isoformat(),
                     snapshot.target_at.isoformat() if snapshot.target_at is not None else None,
+                    (
+                        snapshot.market_data_time.isoformat()
+                        if snapshot.market_data_time is not None
+                        else None
+                    ),
+                    snapshot.market_data_age_ms,
                     snapshot.elapsed_seconds,
                     str(snapshot.price) if snapshot.price is not None else None,
                     (
@@ -512,14 +526,17 @@ class TradeRepository:
                 INSERT INTO entry_snapshots (
                     transaction_signature, wallet_address, token_mint, slot,
                     transaction_time, observed_at, snapshot_created_at,
-                    detection_latency_ms, sol_spent, token_amount,
+                    detection_latency_ms,
+                    signature_received_at, retrieval_started_at,
+                    retrieval_completed_at, parsed_at, detected_at,
+                    sol_spent, token_amount,
                     token_decimals, token_price_sol_at_entry,
                     gross_sol_spent, fee_sol, tx_fee_sol,
                     token_price_sol_at_entry_gross,
                     market_cap_sol_at_entry, liquidity_sol_at_entry,
                     token_price_at_entry, market_cap_at_entry,
                     liquidity_at_entry, source, raw_reference_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(transaction_signature) DO NOTHING
                 """,
                 (
@@ -535,6 +552,31 @@ class TradeRepository:
                     snapshot.observed_at.isoformat(),
                     snapshot.snapshot_created_at.isoformat(),
                     snapshot.detection_latency_ms,
+                    (
+                        snapshot.signature_received_at.isoformat()
+                        if snapshot.signature_received_at is not None
+                        else None
+                    ),
+                    (
+                        snapshot.retrieval_started_at.isoformat()
+                        if snapshot.retrieval_started_at is not None
+                        else None
+                    ),
+                    (
+                        snapshot.retrieval_completed_at.isoformat()
+                        if snapshot.retrieval_completed_at is not None
+                        else None
+                    ),
+                    (
+                        snapshot.parsed_at.isoformat()
+                        if snapshot.parsed_at is not None
+                        else None
+                    ),
+                    (
+                        snapshot.detected_at.isoformat()
+                        if snapshot.detected_at is not None
+                        else None
+                    ),
                     str(snapshot.sol_spent),
                     str(snapshot.token_amount),
                     snapshot.token_decimals,
@@ -730,7 +772,10 @@ class TradeRepository:
         query = """
             SELECT transaction_signature, wallet_address, token_mint, slot,
                    transaction_time, observed_at, snapshot_created_at,
-                   detection_latency_ms, sol_spent, token_amount,
+                   detection_latency_ms,
+                   signature_received_at, retrieval_started_at,
+                   retrieval_completed_at, parsed_at, detected_at,
+                   sol_spent, token_amount,
                    token_decimals, token_price_sol_at_entry,
                    gross_sol_spent, fee_sol, tx_fee_sol,
                    token_price_sol_at_entry_gross,
@@ -770,6 +815,17 @@ class TradeRepository:
                         row["snapshot_created_at"]
                     ),
                     detection_latency_ms=row["detection_latency_ms"],
+                    signature_received_at=_datetime_value(
+                        row["signature_received_at"]
+                    ),
+                    retrieval_started_at=_datetime_value(
+                        row["retrieval_started_at"]
+                    ),
+                    retrieval_completed_at=_datetime_value(
+                        row["retrieval_completed_at"]
+                    ),
+                    parsed_at=_datetime_value(row["parsed_at"]),
+                    detected_at=_datetime_value(row["detected_at"]),
                     sol_spent=_decimal_value(row["sol_spent"]) or Decimal(0),
                     token_amount=_decimal_value(row["token_amount"])
                     or Decimal(0),
@@ -812,7 +868,8 @@ class TradeRepository:
         """Return checkpoint snapshots ordered by entry and elapsed time."""
         query = """
             SELECT entry_snapshot_id, wallet_address, token_mint, observed_at,
-                   target_at, elapsed_seconds, price, market_cap,
+                   target_at, market_data_time, market_data_age_ms,
+                   elapsed_seconds, price, market_cap,
                    market_cap_sol, liquidity, liquidity_unit, liquidity_sol,
                    price_sol, buy_volume, sell_volume, total_volume, net_flow,
                    buy_count, sell_count,
@@ -858,6 +915,8 @@ class TradeRepository:
                     token_mint=row["token_mint"],
                     observed_at=_datetime_value(row["observed_at"]),
                     target_at=_datetime_value(row["target_at"]),
+                    market_data_time=_datetime_value(row["market_data_time"]),
+                    market_data_age_ms=row["market_data_age_ms"],
                     elapsed_seconds=row["elapsed_seconds"],
                     price=_decimal_value(row["price"]),
                     market_cap=_decimal_value(row["market_cap"]),

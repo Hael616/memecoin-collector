@@ -18,6 +18,8 @@ class ObservationSnapshot:
     observed_at: datetime
     elapsed_seconds: int
     target_at: datetime | None = None
+    market_data_time: datetime | None = None
+    market_data_age_ms: float | None = None
     
     # Token state metrics
     price: Decimal | None = None

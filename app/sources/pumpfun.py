@@ -89,6 +89,12 @@ async def process_signature(
     rpc_slots: asyncio.Semaphore,
     wallet_addresses: Sequence[str] | None = None,
 ) -> bool:
+    signature_received_at = (
+        datetime.fromtimestamp(received_wall_time, tz=timezone.utc)
+        if received_wall_time
+        else None
+    )
+    retrieval_started_at = datetime.now(timezone.utc)
     async with rpc_slots:
         transaction, attempts = await get_transaction_with_retries(
             signature, http_client
@@ -100,6 +106,7 @@ async def process_signature(
         )
         return False
 
+    retrieval_completed_at = datetime.now(timezone.utc)
     rpc_finished = time.monotonic()
     repository.save_raw_transaction(
         signature, transaction, parser_version=PARSER_VERSION
@@ -121,6 +128,7 @@ async def process_signature(
             if candidate.get("mint"):
                 break
     parser_finished = time.monotonic()
+    parsed_at = datetime.now(timezone.utc)
     if summary is None or not summary.get("mint"):
         if summary is not None and not summary.get("mint"):
             print(f"Skipping trade {signature}: parser returned no token mint")
@@ -135,6 +143,7 @@ async def process_signature(
         print(f"Skipping trade {signature}: no SOL settlement detected")
         return True
 
+    detected_at = datetime.now(timezone.utc)
     block_time = transaction.get("blockTime")
     latency_ms = {
         "block_to_wss_ms": (
@@ -144,6 +153,35 @@ async def process_signature(
         ),
         "wss_to_rpc_ms": round((rpc_finished - received_monotonic) * 1000, 2),
         "rpc_to_parser_ms": round((parser_finished - rpc_finished) * 1000, 2),
+        "retrieval_ms": round(
+            (retrieval_completed_at - retrieval_started_at).total_seconds()
+            * 1000,
+            2,
+        ),
+        "retrieval_to_parser_ms": round(
+            (parsed_at - retrieval_completed_at).total_seconds() * 1000, 2
+        ),
+        "parser_to_detection_ms": round(
+            (detected_at - parsed_at).total_seconds() * 1000, 2
+        ),
+        "signature_to_retrieval_ms": (
+            round(
+                (retrieval_completed_at - signature_received_at).total_seconds()
+                * 1000,
+                2,
+            )
+            if signature_received_at is not None
+            else None
+        ),
+        "signature_received_at": (
+            signature_received_at.isoformat()
+            if signature_received_at is not None
+            else None
+        ),
+        "retrieval_started_at": retrieval_started_at.isoformat(),
+        "retrieval_completed_at": retrieval_completed_at.isoformat(),
+        "parsed_at": parsed_at.isoformat(),
+        "detected_at": detected_at.isoformat(),
         "rpc_attempts": attempts,
     }
     trade = Trade.from_summary(summary, latency_ms=latency_ms)
@@ -227,12 +265,20 @@ async def process_signature(
             entry_snapshot = create_entry_snapshot(
                 trade,
                 observed_at=observed_at,
+                snapshot_created_at=datetime.now(timezone.utc),
                 slot=transaction.get("slot"),
                 raw_reference={
                     "signature": trade.signature,
                     "onchain": entry_state.get("raw_reference"),
                 },
                 onchain_state=entry_state,
+                timing={
+                    "signature_received_at": signature_received_at,
+                    "retrieval_started_at": retrieval_started_at,
+                    "retrieval_completed_at": retrieval_completed_at,
+                    "parsed_at": parsed_at,
+                    "detected_at": detected_at,
+                },
             )
             repository.save_entry_snapshot(entry_snapshot)
             print(

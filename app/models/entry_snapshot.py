@@ -18,6 +18,11 @@ class EntrySnapshot:
     detection_latency_ms: float | None
     sol_spent: Decimal
     token_amount: Decimal
+    signature_received_at: datetime | None = None
+    retrieval_started_at: datetime | None = None
+    retrieval_completed_at: datetime | None = None
+    parsed_at: datetime | None = None
+    detected_at: datetime | None = None
     token_decimals: int | None = None
     token_price_sol_at_entry: Decimal | None = None
     gross_sol_spent: Decimal | None = None
@@ -42,9 +47,12 @@ class EntrySnapshot:
         slot: int | None = None,
         raw_reference: dict[str, Any] | None = None,
         onchain_state: dict[str, Any] | None = None,
+        timing: dict[str, datetime | None] | None = None,
     ) -> "EntrySnapshot":
         if trade.side != "buy":
             raise ValueError("Entry snapshots can only be created from buy trades")
+
+        timing = timing or {}
 
         transaction_time = (
             datetime.fromtimestamp(trade.timestamp, tz=timezone.utc)
@@ -99,6 +107,11 @@ class EntrySnapshot:
             detection_latency_ms=latency_ms,
             sol_spent=Decimal(str(trade.sol_amount)),
             token_amount=Decimal(str(trade.token_amount)),
+            signature_received_at=timing.get("signature_received_at"),
+            retrieval_started_at=timing.get("retrieval_started_at"),
+            retrieval_completed_at=timing.get("retrieval_completed_at"),
+            parsed_at=timing.get("parsed_at"),
+            detected_at=timing.get("detected_at"),
             token_decimals=token_decimals,
             token_price_sol_at_entry=token_price_sol_at_entry,
             gross_sol_spent=gross_sol,
@@ -122,6 +135,31 @@ class EntrySnapshot:
             "observed_at": self.observed_at.isoformat(),
             "snapshot_created_at": self.snapshot_created_at.isoformat(),
             "detection_latency_ms": self.detection_latency_ms,
+            "signature_received_at": (
+                self.signature_received_at.isoformat()
+                if self.signature_received_at is not None
+                else None
+            ),
+            "retrieval_started_at": (
+                self.retrieval_started_at.isoformat()
+                if self.retrieval_started_at is not None
+                else None
+            ),
+            "retrieval_completed_at": (
+                self.retrieval_completed_at.isoformat()
+                if self.retrieval_completed_at is not None
+                else None
+            ),
+            "parsed_at": (
+                self.parsed_at.isoformat()
+                if self.parsed_at is not None
+                else None
+            ),
+            "detected_at": (
+                self.detected_at.isoformat()
+                if self.detected_at is not None
+                else None
+            ),
             "sol_spent": str(self.sol_spent),
             "token_amount": str(self.token_amount),
             "token_decimals": self.token_decimals,
