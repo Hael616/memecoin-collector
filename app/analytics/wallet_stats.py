@@ -92,6 +92,45 @@ class MintPerformance:
         return self.sell_count > 0 and self.buy_count == 0
 
     @property
+    def unmatched_sell_tokens(self) -> Decimal:
+        """Sold tokens that no recorded buy covers.
+
+        These can only come from transfers, airdrops, or buys before the
+        collection window. Their proceeds are not costed and must not be
+        counted as profit.
+        """
+        if self.tokens_sold <= 0:
+            return ZERO
+        if self.buy_count == 0 or self.tokens_bought <= 0:
+            return self.tokens_sold
+        excess = self.tokens_sold - self.tokens_bought
+        return excess if excess > _DUST else ZERO
+
+    @property
+    def matched_sell_tokens(self) -> Decimal:
+        """Sold tokens covered by a recorded buy."""
+        return max(self.tokens_sold - self.unmatched_sell_tokens, ZERO)
+
+    @property
+    def matched_sell_ratio(self) -> Decimal:
+        """Share of sell proceeds attributable to costed tokens."""
+        if self.tokens_sold <= 0 or self.buy_count == 0:
+            return ZERO
+        return min(self.matched_sell_tokens / self.tokens_sold, Decimal(1))
+
+    @property
+    def has_unmatched_sells(self) -> bool:
+        return self.unmatched_sell_tokens > ZERO
+
+    @property
+    def unmatched_sell_net_sol(self) -> Decimal:
+        """Net SOL received for sold tokens that no recorded buy covers."""
+        if self.tokens_sold <= 0:
+            return ZERO
+        net = self.sell_net_sol - self.sell_tx_fee_sol
+        return net * (Decimal(1) - self.matched_sell_ratio)
+
+    @property
     def sold_ratio(self) -> Decimal:
         if self.tokens_bought <= 0:
             return ZERO
@@ -106,8 +145,8 @@ class MintPerformance:
 
     @property
     def proceeds_sol(self) -> Decimal:
-        """Net SOL received for the sold tokens, after network fees."""
-        return self.sell_net_sol - self.sell_tx_fee_sol
+        """Net SOL received for the costed (matched) sold tokens."""
+        return (self.sell_net_sol - self.sell_tx_fee_sol) * self.matched_sell_ratio
 
     @property
     def realized_pnl_sol(self) -> Decimal:
@@ -131,7 +170,7 @@ class MintPerformance:
         """Return after Pump.fun fees but before Solana network fees."""
         if self.sell_count == 0 or self.is_unmatched:
             return ZERO
-        return self.sell_net_sol - self.traded_gross_cost_sol
+        return self.sell_net_sol * self.matched_sell_ratio - self.traded_gross_cost_sol
 
     @property
     def pnl_before_network_fee_pct(self) -> Decimal | None:
@@ -160,6 +199,8 @@ class MintPerformance:
             "sell_count": self.sell_count,
             "tokens_bought": str(self.tokens_bought),
             "tokens_sold": str(self.tokens_sold),
+            "unmatched_sell_tokens": str(self.unmatched_sell_tokens),
+            "unmatched_sell_net_sol": str(self.unmatched_sell_net_sol),
             "open_tokens": str(self.open_tokens),
             "is_open": self.is_open,
             "is_unmatched": self.is_unmatched,
@@ -393,6 +434,14 @@ def format_report(performance: WalletPerformance) -> str:
         lines.append(
             f"  unmatched sells: {len(performance.unmatched_sells)} "
             "(no recorded buy; excluded from PnL)"
+        )
+    unmatched_tokens = sum(
+        (mint.unmatched_sell_tokens for mint in performance.mints), ZERO
+    )
+    if unmatched_tokens > ZERO:
+        lines.append(
+            f"  unmatched sell tokens: {unmatched_tokens} "
+            "(proceeds excluded from PnL)"
         )
     lines.append(
         f"  cost basis (all-in): {_format_sol(performance.cost_basis_sol)} SOL"

@@ -264,8 +264,10 @@ python -m app.analytics.wallet_stats --database data/memecoin_collector.db
 Buys are costed at `gross_sol` plus the Solana network fee; sells return
 `net_sol` minus the Solana network fee. Pump.fun protocol and creator fees are
 already inside gross/net. The report also shows PnL before network fees, and
-excludes sells that have no recorded buy from realized PnL. Temporary
-associated-token-account rent is not included.
+excludes sells that have no recorded buy from realized PnL. When a sell is
+larger than the recorded buy, only the bought share is costed and only that
+share of the proceeds counts; the excess is reported as unmatched sell tokens.
+Temporary associated-token-account rent is not included.
 
 ## Per-wallet table
 

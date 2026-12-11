@@ -159,10 +159,62 @@ def test_unmatched_sell_is_excluded_from_pnl():
     assert mint.is_unmatched is True
     assert mint.realized_pnl_sol == Decimal("0")
     assert mint.cost_basis_sol == Decimal("0")
-    assert mint.proceeds_sol == Decimal("0.004905")
+    assert mint.proceeds_sol == Decimal("0")
+    assert mint.unmatched_sell_tokens == Decimal("10.0")
+    assert mint.unmatched_sell_net_sol == Decimal("0.004905")
     assert mint.pnl_before_network_fee_sol == Decimal("0")
     assert performance.realized_pnl_sol == Decimal("0")
     assert "unmatched sell" in format_report(performance)
+
+
+def test_partially_matched_sell_only_counts_costed_proceeds():
+    # A sell larger than the recorded buy: only the bought share is costed and
+    # its proceeds count. The excess tokens must not become profit.
+    buy = make_trade(
+        side="buy",
+        token_amount=240_458.716576,
+        sol_amount=0.19723162,
+        gross_sol=0.1992,
+        fee_sol=0.00196838,
+        net_sol=0.19723162,
+        tx_fee_sol=0.000009,
+        signature="buy",
+    )
+    sell = make_trade(
+        side="sell",
+        token_amount=-15_502_641.854748,
+        sol_amount=2.984274325,
+        gross_sol=2.984274325,
+        fee_sol=0.036713918,
+        net_sol=2.947560407,
+        tx_fee_sol=0.000009,
+        signature="sell",
+    )
+
+    performance = summarize_trades([buy, sell])
+    mint = performance.round_trips[0]
+
+    assert mint.unmatched_sell_tokens == Decimal("15262183.138172")
+    assert mint.matched_sell_tokens == Decimal("240458.716576")
+    assert mint.matched_sell_ratio == pytest.approx(
+        Decimal("0.015510821886293826602455949228520631344068884773879")
+    )
+    assert mint.cost_basis_sol == Decimal("0.199209")
+    assert mint.proceeds_sol == pytest.approx(
+        Decimal("0.045718944874671762617483062804046551446738542420168")
+    )
+    assert mint.realized_pnl_sol == pytest.approx(
+        Decimal("-0.15349005512532823738251693719595344855326145757983")
+    )
+    assert mint.realized_pnl_sol < 0
+    assert mint.pnl_before_network_fee_sol == pytest.approx(
+        Decimal("-0.15348091552793126073807751509241039186757936095987")
+    )
+    assert mint.unmatched_sell_net_sol == pytest.approx(
+        Decimal("2.9018324621253282373825169371959534485532614575798")
+    )
+    assert performance.realized_pnl_sol == pytest.approx(mint.realized_pnl_sol)
+    assert "unmatched sell tokens" in format_report(performance)
 
 
 def test_legacy_rows_fall_back_without_explicit_gross_and_net():
