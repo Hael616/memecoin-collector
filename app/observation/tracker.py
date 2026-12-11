@@ -79,6 +79,7 @@ async def observe_entry(
     )
 
     try:
+        previous_timestamp: float | None = None
         for elapsed_seconds in intervals:
             # Calculate target time relative to entry
             target_timestamp = entry_timestamp + elapsed_seconds
@@ -112,14 +113,28 @@ async def observe_entry(
                     },
                 }
             
-            # Aggregate trade activity for this observation window
-            # Cumulative: show all activity from entry to current checkpoint
-            # This is more intuitive for understanding "what happened by this point"
+            # Cumulative activity from entry to this checkpoint, plus the
+            # volume inside just this interval. Both are gross SOL flows.
+            current_timestamp = entry_timestamp + elapsed_seconds
             activity = repository.get_activity_in_window(
                 mint=entry_snapshot.token_mint,
                 wallet=entry_snapshot.wallet_address,
                 start_time=entry_timestamp,
-                end_time=entry_timestamp + elapsed_seconds,
+                end_time=current_timestamp,
+                include_start=True,
+                basis="gross",
+            )
+            interval_activity = repository.get_activity_in_window(
+                mint=entry_snapshot.token_mint,
+                wallet=entry_snapshot.wallet_address,
+                start_time=(
+                    entry_timestamp
+                    if previous_timestamp is None
+                    else previous_timestamp
+                ),
+                end_time=current_timestamp,
+                include_start=previous_timestamp is None,
+                basis="gross",
             )
             
             sources = state.get("sources") or {}
@@ -147,6 +162,18 @@ async def observe_entry(
                     net_flow=activity.get("net_flow"),
                     buy_count=activity.get("buy_count"),
                     sell_count=activity.get("sell_count"),
+                    interval_buy_volume=interval_activity.get("buy_volume"),
+                    interval_sell_volume=interval_activity.get("sell_volume"),
+                    interval_total_volume=interval_activity.get(
+                        "total_volume"
+                    ),
+                    interval_net_flow=interval_activity.get("net_flow"),
+                    interval_buy_count=interval_activity.get("buy_count"),
+                    interval_sell_count=interval_activity.get("sell_count"),
+                    volume_basis="gross_sol",
+                    volume_source="observed_trades",
+                    volume_start_at=entry_time,
+                    volume_end_at=target_time,
                     source=state.get("source", "unknown"),
                     raw_reference={
                         **(state.get("raw_reference") or {}),
@@ -164,8 +191,11 @@ async def observe_entry(
                     f"source={state.get('source', 'unknown')} "
                     f"price={state.get('price')} "
                     f"buy_vol={activity.get('buy_volume')} "
-                    f"sell_vol={activity.get('sell_volume')}"
+                    f"sell_vol={activity.get('sell_volume')} "
+                    f"interval_buy_vol={interval_activity.get('buy_volume')} "
+                    f"interval_sell_vol={interval_activity.get('sell_volume')}"
                 )
+            previous_timestamp = current_timestamp
     finally:
         repository.finish_observation(entry_snapshot.transaction_signature)
 

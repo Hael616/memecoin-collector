@@ -136,6 +136,19 @@ skipped rather than recorded at the wrong target time. By default the window
 keeps running after a sell so post-entry behavior is not censored by the exit;
 set `OBSERVE_AFTER_SELL=0` to stop at the sell.
 
+Observation activity is explicit about scope and basis:
+
+- `buy_volume` / `sell_volume` / `total_volume` / `net_flow` are
+  **cumulative gross SOL** from entry to the checkpoint.
+- `interval_*` fields are the gross SOL flow inside just that checkpoint
+  interval.
+- Counts have the same cumulative/interval split.
+- Rows carry `volume_basis=gross_sol`, `volume_source=observed_trades`, and the
+  entry-to-checkpoint `volume_start_at` / `volume_end_at` window.
+
+External `volume` values from providers remain separate enrichment and are not
+mixed with observed-trade volumes.
+
 Backfill schedules at most `SIGNATURE_BACKFILL_MAX_PER_CYCLE` signatures
 across all wallets per cycle, rotating the starting wallet so none is starved.
 It stops scheduling while the RPC is cooling down. On the free tier, start

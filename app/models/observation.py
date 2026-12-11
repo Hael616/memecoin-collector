@@ -35,6 +35,16 @@ class ObservationSnapshot:
     net_flow: Decimal | None = None
     buy_count: int | None = None
     sell_count: int | None = None
+    interval_buy_volume: Decimal | None = None
+    interval_sell_volume: Decimal | None = None
+    interval_total_volume: Decimal | None = None
+    interval_net_flow: Decimal | None = None
+    interval_buy_count: int | None = None
+    interval_sell_count: int | None = None
+    volume_basis: str | None = None
+    volume_source: str | None = None
+    volume_start_at: datetime | None = None
+    volume_end_at: datetime | None = None
     
     # Bonding-curve state
     bonding_curve_complete: bool | None = None

@@ -148,6 +148,16 @@ class TradeRepository:
                 ("net_flow", "TEXT"),
                 ("buy_count", "INTEGER"),
                 ("sell_count", "INTEGER"),
+                ("interval_buy_volume", "TEXT"),
+                ("interval_sell_volume", "TEXT"),
+                ("interval_total_volume", "TEXT"),
+                ("interval_net_flow", "TEXT"),
+                ("interval_buy_count", "INTEGER"),
+                ("interval_sell_count", "INTEGER"),
+                ("volume_basis", "TEXT"),
+                ("volume_source", "TEXT"),
+                ("volume_start_at", "TEXT"),
+                ("volume_end_at", "TEXT"),
             ):
                 if column not in columns:
                     connection.execute(
@@ -325,41 +335,50 @@ class TradeRepository:
         wallet: str,
         start_time: float,
         end_time: float,
-    ) -> dict[str, int | float]:
-        """Aggregate buy/sell activity for a mint in a time window.
-        
-        Returns: buy_volume, sell_volume, total_volume, net_flow, buy_count, sell_count
-        All volumes in SOL. Volumes are 0 if no trades; counts are 0 if no trades.
-        Window is inclusive on both ends: [start_time, end_time]
+        *,
+        include_start: bool = True,
+        basis: str = "gross",
+    ) -> dict[str, Decimal | int | None]:
+        """Aggregate SOL activity for a mint in a time window.
+
+        Volumes use `gross_sol` by default (wallet flow including Pump fees) or
+        `net_sol` when requested. `include_start=False` makes the window
+        half-open, which is used to build per-interval volumes without
+        double-counting the previous checkpoint.
         """
-        from decimal import Decimal
-        
+        if basis not in {"gross", "net"}:
+            raise ValueError("basis must be 'gross' or 'net'")
+        column = "gross_sol" if basis == "gross" else "net_sol"
+        operator = ">=" if include_start else ">"
         with get_connection(self.database_path) as connection:
             rows = connection.execute(
-                """
-                SELECT side, sol_amount FROM trades
-                WHERE mint = ? AND wallet = ? AND timestamp >= ? AND timestamp <= ?
+                f"""
+                SELECT side, COALESCE({column}, sol_amount) AS volume
+                FROM trades
+                WHERE mint = ? AND wallet = ? AND timestamp {operator} ?
+                  AND timestamp <= ?
                 """,
                 (mint, wallet, int(start_time), int(end_time)),
             ).fetchall()
-        
+
         buy_volume = Decimal(0)
         sell_volume = Decimal(0)
         buy_count = 0
         sell_count = 0
-        
-        for side, sol_amount in rows:
-            amount = Decimal(str(sol_amount))
+
+        for side, volume in rows:
+            if volume is None:
+                continue
+            amount = Decimal(str(volume))
             if side == "buy":
                 buy_volume += amount
                 buy_count += 1
             elif side == "sell":
                 sell_volume += amount
                 sell_count += 1
-        
+
         total_volume = buy_volume + sell_volume
         net_flow = buy_volume - sell_volume
-        
         return {
             "buy_volume": buy_volume if buy_volume > 0 else None,
             "sell_volume": sell_volume if sell_volume > 0 else None,
@@ -386,8 +405,12 @@ class TradeRepository:
                     virtual_sol_reserves, virtual_token_reserves, source,
                     buy_volume, sell_volume, total_volume, net_flow,
                     buy_count, sell_count,
+                    interval_buy_volume, interval_sell_volume,
+                    interval_total_volume, interval_net_flow,
+                    interval_buy_count, interval_sell_count,
+                    volume_basis, volume_source, volume_start_at, volume_end_at,
                     raw_reference_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(entry_snapshot_id, elapsed_seconds) DO NOTHING
                 """,
                 (
@@ -438,6 +461,40 @@ class TradeRepository:
                     str(snapshot.net_flow) if snapshot.net_flow is not None else None,
                     snapshot.buy_count,
                     snapshot.sell_count,
+                    (
+                        str(snapshot.interval_buy_volume)
+                        if snapshot.interval_buy_volume is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.interval_sell_volume)
+                        if snapshot.interval_sell_volume is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.interval_total_volume)
+                        if snapshot.interval_total_volume is not None
+                        else None
+                    ),
+                    (
+                        str(snapshot.interval_net_flow)
+                        if snapshot.interval_net_flow is not None
+                        else None
+                    ),
+                    snapshot.interval_buy_count,
+                    snapshot.interval_sell_count,
+                    snapshot.volume_basis,
+                    snapshot.volume_source,
+                    (
+                        snapshot.volume_start_at.isoformat()
+                        if snapshot.volume_start_at is not None
+                        else None
+                    ),
+                    (
+                        snapshot.volume_end_at.isoformat()
+                        if snapshot.volume_end_at is not None
+                        else None
+                    ),
                     (
                         json.dumps(snapshot.raw_reference)
                         if snapshot.raw_reference is not None
@@ -758,7 +815,12 @@ class TradeRepository:
                    target_at, elapsed_seconds, price, market_cap,
                    market_cap_sol, liquidity, liquidity_unit, liquidity_sol,
                    price_sol, buy_volume, sell_volume, total_volume, net_flow,
-                   buy_count, sell_count, bonding_curve_complete,
+                   buy_count, sell_count,
+                   interval_buy_volume, interval_sell_volume,
+                   interval_total_volume, interval_net_flow,
+                   interval_buy_count, interval_sell_count,
+                   volume_basis, volume_source, volume_start_at, volume_end_at,
+                   bonding_curve_complete,
                    virtual_sol_reserves, virtual_token_reserves, source,
                    raw_reference_json
             FROM observation_snapshots
@@ -810,6 +872,24 @@ class TradeRepository:
                     net_flow=_decimal_value(row["net_flow"]),
                     buy_count=row["buy_count"],
                     sell_count=row["sell_count"],
+                    interval_buy_volume=_decimal_value(
+                        row["interval_buy_volume"]
+                    ),
+                    interval_sell_volume=_decimal_value(
+                        row["interval_sell_volume"]
+                    ),
+                    interval_total_volume=_decimal_value(
+                        row["interval_total_volume"]
+                    ),
+                    interval_net_flow=_decimal_value(
+                        row["interval_net_flow"]
+                    ),
+                    interval_buy_count=row["interval_buy_count"],
+                    interval_sell_count=row["interval_sell_count"],
+                    volume_basis=row["volume_basis"],
+                    volume_source=row["volume_source"],
+                    volume_start_at=_datetime_value(row["volume_start_at"]),
+                    volume_end_at=_datetime_value(row["volume_end_at"]),
                     bonding_curve_complete=(
                         bool(bonding_curve_complete)
                         if bonding_curve_complete is not None
