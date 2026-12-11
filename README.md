@@ -1,6 +1,6 @@
 # Solana memecoin collector
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 A Python service that watches one or more Solana wallets for Pump.fun and Pump
@@ -118,7 +118,7 @@ DexScreener and Bitquery are optional and never block collection.
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.12
 - A Solana RPC/WSS endpoint
 - The public address of the wallet to monitor
 
