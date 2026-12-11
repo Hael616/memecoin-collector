@@ -1,8 +1,16 @@
 # Solana memecoin collector
 
+[![CI](https://github.com/Hael616/memecoin-collector/actions/workflows/ci.yml/badge.svg)](https://github.com/Hael616/memecoin-collector/actions/workflows/ci.yml)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 A Python service that watches one or more Solana wallets for Pump.fun and Pump
 AMM trades, stores each trade and buy entry, and records how the token behaves
 after the buy.
+
+It is a research and data-collection system, not a trading bot: every number it
+reports is derived from on-chain evidence, labeled with its source, and
+reproducible from the stored raw transactions.
 
 ## What it does
 
@@ -18,6 +26,35 @@ after the buy.
 6. Persists trades, entry snapshots, and observation checkpoints in SQLite.
 
 Sells stop any active observation for the same mint.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    W[Watched wallets] --> WS[Solana WSS<br/>logsSubscribe]
+    WS --> DET[Pump.fun / PumpSwap<br/>instruction detection]
+    DET --> RPC[Solana RPC<br/>getTransaction]
+    RPC --> RAW[(raw_transactions)]
+    RPC --> PARSE[Parser and<br/>fee accounting]
+    PARSE --> TRADES[(trades)]
+    PARSE --> ENTRY[Entry snapshot<br/>from same transaction]
+    ENTRY --> OBS[Target-time<br/>observation scheduler]
+    OBS --> STATE[On-chain pool and<br/>curve state]
+    OBS --> CHECKS[(observation_snapshots)]
+    TRADES --> ANALYTICS[PnL, positions,<br/>wallet intelligence]
+    CHECKS --> ANALYTICS
+    TRADES --> BACKTEST[Deterministic<br/>backtest]
+    CHECKS --> BACKTEST
+```
+
+Collection, parsing, and analytics are separate layers. Raw transactions are
+persisted before parsing, so a parser change can be replayed against historical
+evidence without touching the chain. All reports are read-only: they query the
+stored data and never write to the collector database.
+
+The reasoning behind the main technical choices is recorded in
+[docs/design-decisions.md](docs/design-decisions.md), and the next planned work
+is in [docs/roadmap.md](docs/roadmap.md).
 
 ## Metrics and units
 
@@ -419,6 +456,7 @@ legacy-database migration.
 | `app/models/` | Dataclasses for trades, tokens, wallets, and snapshots |
 | `app/analytics/` | All-in wallet trading performance, intelligence, and reporting CLI |
 | `app/strategy/` | Deterministic backtesting over stored entries and observations |
+| `docs/` | Project brief, design decisions, and roadmap |
 | `tests/` | Parser, snapshot, observation, market-data, and analytics tests |
 
 ## Current limitations

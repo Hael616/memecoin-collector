@@ -1,0 +1,163 @@
+# Design decisions
+
+This project turns raw Solana activity into research data that can be audited
+and replayed. The notes below record the decisions that shaped it, the problem
+each one solves, and the trade-off accepted.
+
+## 1. SOL is the canonical unit; USD is optional enrichment
+
+**Decision.** Store prices, market caps, liquidity, and PnL in SOL, derived from
+on-chain reserves. Read USD values only as optional enrichment, and never let
+external USD data overwrite an on-chain SOL value.
+
+**Why.** A USD number answers "what was it worth?" but not "what did this wallet
+actually pay and receive?" SOL is the settlement asset on these venues, so it is
+the only unit that stays correct through fee changes, stale price feeds, and
+provider outages. It also makes the backtest independent of a market-data vendor.
+
+**Trade-off.** USD reporting needs a SOL/USD rate, and that rate is itself an
+external dependency. Those values are labeled with their provenance
+(`external_usd/sol`) instead of being mixed into on-chain fields.
+
+**Details.** Amounts are `Decimal` end to end and stored as decimal `TEXT`.
+Binary floats never touch money. Legacy `REAL` columns are migrated on open by
+rewriting the table while preserving each value's decimal text.
+
+## 2. Entry state comes from the transaction, not a later read
+
+**Decision.** Build the entry snapshot from the same transaction that produced
+the trade: Pump.fun's `TradeEvent` on the bonding curve, and post-trade vault
+balances plus signed virtual reserves on PumpSwap.
+
+**Why.** Reading pool state a second later measures whatever the next trader did,
+not the state this wallet entered at. Using the transaction removes that
+look-ahead bias and keeps entry price and fill basis consistent.
+
+**Trade-off.** Snapshot construction is coupled to each venue's account layout,
+so every new DEX needs its own decoder and fixture tests. The alternative
+(a generic "read the pool afterwards" path) would be simpler but wrong.
+
+## 3. Observation checkpoints are scheduled against target time
+
+**Decision.** Each checkpoint is scheduled at `entry_time + interval`, not
+`sleep(interval)` from the previous capture. A checkpoint more than five seconds
+late is skipped, not recorded at the wrong label. Backfilled entries whose
+window has already passed are skipped and recorded as `stale_entry`.
+
+**Why.** Accumulated drift turns a 180-second window into an unknown window. A
+skipped checkpoint is honest missing data; a late one silently corrupts every
+downstream return, MFE/MAE, and backtest exit.
+
+**Trade-off.** Coverage is lower under RPC stalls or event-loop congestion. The
+`observations` table records the skip reason, so the gap is auditable instead of
+being hidden.
+
+## 4. One transaction can belong to more than one wallet
+
+**Decision.** Key trades by `(signature, wallet)` and derive
+`entry_key = signature:wallet`. Each wallet gets its own trade, entry snapshot,
+observation window, position, and PnL.
+
+**Why.** A single transaction can move balances for two watched wallets. Keying
+only by signature would make one wallet's entry overwrite the other's and merge
+two independent trading histories.
+
+**Trade-off.** More rows and a schema migration for older databases, but the
+identity model now matches the domain.
+
+## 5. Gross, fee, and net SOL are separate fields
+
+**Decision.** Record `gross_sol`, `fee_sol`, `net_sol`, and `tx_fee_sol`
+independently. Cost buys at gross plus network fee; credit sells at net minus
+network fee. Exclude temporary ATA rent.
+
+**Why.** Comparing raw curve amounts on a round trip omits the buy-side fee and
+understates losses. Separating the fields lets reports answer different
+questions without re-deriving them from logs.
+
+**Trade-off.** Rows written before the migration cannot recover the buy-side fee.
+Those estimates fall back to the curve amount and are marked as estimates rather
+than being presented as exact.
+
+## 6. Positions use FIFO allocation, and unmatched sells are visible
+
+**Decision.** Reconstruct positions by allocating sells FIFO across open buys.
+When a sell exceeds the recorded buy, cost only the bought share and report the
+excess as unmatched tokens.
+
+**Why.** FIFO is deterministic and explainable. Silently dropping unmatched
+sells would inflate win rate and hide collection gaps; guessing a cost basis
+would fabricate PnL.
+
+**Trade-off.** FIFO may not match a wallet's actual tax or intent. It is a
+documented modeling choice, not a claim about the trader's strategy.
+
+## 7. Raw transactions are evidence; parsing is replayable
+
+**Decision.** Store every fetched transaction in `raw_transactions` with a parser
+version before parsing. `python -m app.database.replay` re-parses that evidence
+into a separate database and reports unchanged, changed, and new trades.
+
+**Why.** Parsers change. Without the raw evidence, a parser fix cannot be
+validated against history and past results cannot be reproduced. Replay also
+makes parser regressions measurable instead of anecdotal.
+
+**Trade-off.** Storage grows with every fetched signature. Replay only rebuilds
+trades; entry state and checkpoints cannot be reconstructed from a transaction
+alone, so those stay in the source database.
+
+## 8. Pool discovery may be external; pool state is always on-chain
+
+**Decision.** Prefer `getProgramAccounts` for pool discovery. When the RPC
+rejects it, use DexScreener pair hints to find a candidate, then decode and
+verify that pool on-chain before using it.
+
+**Why.** Discovery is a search problem where a hint is cheap and useful. State is
+a correctness problem where a hint is not evidence. Separating the two keeps
+external providers from becoming a source of truth.
+
+**Trade-off.** Some venues (Raydium CLMM, Meteora, Orca) are not decoded yet;
+their market data is labeled external and converted from USD only as a fallback.
+
+## 9. The backtest is deterministic and read-only
+
+**Decision.** Replay a fixed copy-entry strategy over stored entries and
+checkpoints with explicit fees and slippage, first-trigger exits (take-profit,
+stop-loss, holding limit), and no chain access or database writes. Entries
+without a SOL basis or priced checkpoints are counted as skipped.
+
+**Why.** A backtest is only useful if the same inputs always produce the same
+output and if it cannot mutate the evidence it is measuring. Skipping is
+preferable to imputing a price that never existed.
+
+**Trade-off.** Results are limited to the observed 180-second window and to the
+entries the collector recorded. The report distinguishes realized from
+open/unrealized outcomes instead of presenting a single flattering number.
+
+## 10. Backfill is budgeted globally and defers to rate limits
+
+**Decision.** Schedule at most N signatures per cycle across all wallets, rotate
+the starting wallet so none is starved, and stop scheduling while the RPC is
+cooling down after a rate-limit response.
+
+**Why.** Per-wallet polling multiplies request volume with the number of watched
+wallets and punishes whichever wallet is polled last. A global budget makes cost
+predictable and keeps the free tier usable.
+
+**Trade-off.** Backfill can lag behind live traffic. Live WebSocket events are
+processed immediately; backfill is explicitly the catch-up path, not the primary
+source.
+
+## 11. Analytics are read-only commands over the same schema
+
+**Decision.** Wallet performance, positions, intelligence, post-entry
+performance, and the backtest are separate CLI modules that read the collector
+database and emit text or JSON. They share the repository layer and never write.
+
+**Why.** Research questions change faster than the collector. Keeping analysis
+read-only means a new report cannot corrupt collection, and JSON output makes
+the same reports scriptable.
+
+**Trade-off.** Each report re-queries SQLite rather than maintaining
+materialized aggregates. At research-scale data volumes this is simpler and fast
+enough; it would need revisiting for continuous large-scale reporting.
