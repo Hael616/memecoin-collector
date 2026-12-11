@@ -536,6 +536,12 @@ def _format_seconds(value: Decimal | None) -> str:
     return f"{float(value):.1f}s"
 
 
+def _format_factor(value: Decimal | None) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:.2f}"
+
+
 def format_report(report: BacktestReport) -> str:
     config = report.config
     lines = [
@@ -561,7 +567,7 @@ def format_report(report: BacktestReport) -> str:
         f"deployed: {report.deployed_capital_sol} SOL",
         f"  win rate: {_format_rate(report.win_rate_pct)} "
         f"({report.wins} win / {report.losses} loss)  "
-        f"profit factor: {report.profit_factor if report.profit_factor is None else f'{report.profit_factor:.2f}'}",
+        f"profit factor: {_format_factor(report.profit_factor)}",
         f"  return: mean {_format_pct(report.mean_return_pct)} "
         f"median {_format_pct(report.median_return_pct)}  "
         f"max drawdown: {_format_sol(report.max_drawdown_sol)} SOL",
