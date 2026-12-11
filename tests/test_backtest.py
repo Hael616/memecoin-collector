@@ -52,7 +52,7 @@ def observation(
     complete: bool = False,
 ) -> ObservationSnapshot:
     return ObservationSnapshot(
-        entry_snapshot_id=entry.transaction_signature,
+        entry_snapshot_id=entry.entry_key,
         wallet_address=entry.wallet_address,
         token_mint=entry.token_mint,
         observed_at=datetime.fromtimestamp(

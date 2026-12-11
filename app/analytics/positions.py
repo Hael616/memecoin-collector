@@ -186,6 +186,11 @@ class _PositionAccumulator:
         self.wallet = trade.wallet
         self.mint = trade.mint
         self.entry_signature = trade.signature
+        self.entry_key = (
+            entry.entry_key
+            if entry is not None
+            else f"{trade.signature}:{trade.wallet}"
+        )
         self.entry_time = (
             entry.transaction_time
             if entry is not None and entry.transaction_time is not None
@@ -354,7 +359,7 @@ def reconstruct_positions(
     repository = TradeRepository(database_path)
     trades = repository.get_trades(wallet)
     entries = {
-        entry.transaction_signature: entry
+        (entry.transaction_signature, entry.wallet_address): entry
         for entry in repository.get_entry_snapshots(wallet)
     }
     observations: dict[str, list[ObservationSnapshot]] = defaultdict(list)
@@ -376,7 +381,7 @@ def reconstruct_positions(
             if trade.side == "buy":
                 open_positions.append(
                     _PositionAccumulator(
-                        trade, entries.get(trade.signature)
+                        trade, entries.get((trade.signature, trade.wallet))
                     )
                 )
                 continue
@@ -406,7 +411,7 @@ def reconstruct_positions(
                     positions.append(
                         position.freeze(
                             observations.get(
-                                position.entry_signature, []
+                                position.entry_key, []
                             )
                         )
                     )
@@ -417,7 +422,7 @@ def reconstruct_positions(
         for accumulator in open_positions:
             positions.append(
                 accumulator.freeze(
-                    observations.get(accumulator.entry_signature, [])
+                    observations.get(accumulator.entry_key, [])
                 )
             )
 

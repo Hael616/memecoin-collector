@@ -44,7 +44,7 @@ def observation(
 ) -> ObservationSnapshot:
     base = int(entry.transaction_time.timestamp())
     return ObservationSnapshot(
-        entry_snapshot_id=entry.transaction_signature,
+        entry_snapshot_id=entry.entry_key,
         wallet_address=entry.wallet_address,
         token_mint=entry.token_mint,
         observed_at=datetime.fromtimestamp(base + elapsed, tz=timezone.utc),
@@ -165,10 +165,10 @@ def seed_database(path: str) -> TradeRepository:
     )
 
     repository.start_observation(buy_a, 60)
-    repository.finish_observation("sig-a")
+    repository.finish_observation("sig-a:wallet")
     repository.start_observation(buy_b, 60)
-    repository.finish_observation("sig-b")
-    repository.skip_observation("sig-c", reason="stale_entry")
+    repository.finish_observation("sig-b:wallet")
+    repository.skip_observation("sig-c:wallet", reason="stale_entry")
     return repository
 
 
@@ -256,9 +256,9 @@ def test_skipped_observation_is_recorded_and_not_a_window(tmp_path):
     assert counts["skipped:stale_entry"] == 1
 
     durations = repository.get_observation_durations("wallet")
-    assert "sig-a" in durations
-    assert "sig-b" in durations
-    assert "sig-c" not in durations
+    assert "sig-a:wallet" in durations
+    assert "sig-b:wallet" in durations
+    assert "sig-c:wallet" not in durations
 
 
 def test_intelligence_serializes_nested_sections(tmp_path):

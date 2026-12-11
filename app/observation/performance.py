@@ -87,6 +87,8 @@ class Checkpoint:
 @dataclass(frozen=True)
 class EntryPerformance:
     signature: str
+    entry_key: str
+    wallet: str
     mint: str
     program: str
     entry_price_sol: Decimal | None
@@ -223,6 +225,8 @@ def build_entry_performance(
     last_observed = ordered[-1].elapsed_seconds if ordered else None
     return EntryPerformance(
         signature=entry.transaction_signature,
+        entry_key=entry.entry_key,
+        wallet=entry.wallet_address,
         mint=entry.token_mint,
         program=program,
         entry_price_sol=basis,
@@ -560,21 +564,21 @@ def summarize_entries(
     exits = exits or {}
     performances: list[EntryPerformance] = []
     for entry in entries:
-        signature = entry.transaction_signature
-        observations = observations_by_entry.get(signature, [])
-        window_started = signature in durations or bool(observations)
+        entry_key = entry.entry_key
+        observations = observations_by_entry.get(entry_key, [])
+        window_started = entry_key in durations or bool(observations)
         performances.append(
             build_entry_performance(
                 entry,
                 observations,
                 expected_intervals=(
-                    _expected_intervals(signature, durations, intervals)
+                    _expected_intervals(entry_key, durations, intervals)
                     if window_started
                     else ()
                 ),
-                program=programs.get(signature, "unknown"),
+                program=programs.get(entry.transaction_signature, "unknown"),
                 window_started=window_started,
-                exit_elapsed_seconds=exits.get(signature),
+                exit_elapsed_seconds=exits.get(entry_key),
             )
         )
     return PerformanceReport(entries=tuple(performances))
@@ -601,7 +605,7 @@ def _exit_elapsed_by_entry(
         entry_timestamp = int(entry.transaction_time.timestamp())
         for timestamp in sells.get(entry.token_mint, []):
             if timestamp >= entry_timestamp:
-                exits[entry.transaction_signature] = max(
+                exits[entry.entry_key] = max(
                     0, timestamp - entry_timestamp
                 )
                 break

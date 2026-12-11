@@ -53,8 +53,14 @@ class FakeRepository:
             (signature, transaction, parser_version)
         )
 
-    def has_trade(self, signature):
+    def has_trade(self, signature, wallet=None):
         return False
+
+    def has_seen_signature(self, signature, wallet):
+        return self.has_trade(signature, wallet)
+
+    def mark_signature_seen(self, signature, wallets):
+        return None
 
 
 class FakeOnChain:
@@ -492,7 +498,7 @@ def test_backfill_schedules_only_unscheduled_signatures(monkeypatch):
         return True
 
     class Repository(FakeRepository):
-        def has_trade(self, signature):
+        def has_trade(self, signature, wallet=None):
             return signature == "b"
 
     monkeypatch.setattr(
@@ -620,8 +626,8 @@ def test_backfill_queries_each_wallet(monkeypatch):
 
     assert calls == ["wallet-a", "wallet-b", "wallet-b"]
     assert processed == [
-        ("sig-wallet-a", ("wallet-a",)),
-        ("sig-wallet-b", ("wallet-b",)),
+        ("sig-wallet-a", ("wallet-a", "wallet-b")),
+        ("sig-wallet-b", ("wallet-a", "wallet-b")),
     ]
 
 
@@ -652,7 +658,7 @@ def test_backfill_cycle_respects_budget_and_rotates(monkeypatch):
     monkeypatch.setattr(pumpfun, "SIGNATURE_BACKFILL_LIMIT", 2)
 
     class Repository(FakeRepository):
-        def has_trade(self, signature):
+        def has_trade(self, signature, wallet=None):
             return signature in completed
 
     scheduled: set[str] = set()

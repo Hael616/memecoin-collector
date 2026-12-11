@@ -173,12 +173,18 @@ processes trade events until stopped with `Ctrl+C`.
 The collector writes to `DATABASE_PATH` (default
 `data/memecoin_collector.db`). Tables:
 
-- `trades` — every parsed Pump.fun buy/sell
+- `trades` — every parsed Pump.fun buy/sell, keyed by `(signature, wallet)`
 - `raw_transactions` — raw RPC evidence keyed by signature, for replay/audit
 - `wallets` — discovered wallets admitted into the monitor
-- `entry_snapshots` — one immutable snapshot per buy
+- `seen_signatures` — per-wallet processed-signature memory for backfill
+- `entry_snapshots` — one immutable snapshot per buy, keyed by `entry_key`
 - `observations` — observation window state per entry
 - `observation_snapshots` — token state and trade activity at each checkpoint
+
+`entry_key` is `signature:wallet`, so a transaction that moves balances for two
+watched wallets produces two independent trades, entries, observation windows,
+and positions. Opening an older database rewrites the trade primary key and
+derives entry keys from the existing signature and wallet.
 
 SOL and token amounts are stored as decimal `TEXT` and handled with `Decimal`
 end to end. Opening a database that still has legacy `REAL` trade columns
@@ -418,8 +424,10 @@ legacy-database migration.
 ## Current limitations
 
 - Watches one or more wallets from a comma-separated list.
-- One trade row is stored per signature. If two watched wallets trade the same
-  transaction, it is attributed to the first matching wallet.
+- A transaction can produce one trade row per watched wallet involved, keyed by
+  `(signature, wallet)`. Entry and observation identities use
+  `entry_key = signature:wallet`, so two watched wallets in the same
+  transaction keep separate trades, positions, and PnL.
 - Supports Pump.fun, PumpSwap, Raydium AMM v4, and Raydium CPMM trade
   detection. Trades on other venues are not detected as trades, though their
   market data may still be enriched externally.

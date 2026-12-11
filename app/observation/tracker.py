@@ -58,7 +58,7 @@ async def observe_entry(
     age_seconds = clock().timestamp() - entry_timestamp
     if age_seconds > intervals[-1] + STALE_ENTRY_GRACE_SECONDS:
         repository.skip_observation(
-            entry_snapshot.transaction_signature, reason="stale_entry"
+            entry_snapshot.entry_key, reason="stale_entry"
         )
         print(
             "[OBSERVATION] Skipping stale entry "
@@ -150,7 +150,7 @@ async def observe_entry(
             sources = state.get("sources") or {}
             saved = repository.save_observation_snapshot(
                 ObservationSnapshot(
-                    entry_snapshot_id=entry_snapshot.transaction_signature,
+                    entry_snapshot_id=entry_snapshot.entry_key,
                     wallet_address=entry_snapshot.wallet_address,
                     token_mint=entry_snapshot.token_mint,
                     observed_at=actual_time,
@@ -209,7 +209,7 @@ async def observe_entry(
                 )
             previous_timestamp = current_timestamp
     finally:
-        repository.finish_observation(entry_snapshot.transaction_signature)
+        repository.finish_observation(entry_snapshot.entry_key)
 
 
 async def observe_buy(
@@ -221,7 +221,7 @@ async def observe_buy(
     try:
         await asyncio.sleep(duration_seconds)
     finally:
-        repository.finish_observation(trade.signature)
+        repository.finish_observation(f"{trade.signature}:{trade.wallet}")
 
 
 def start_buy_observation(

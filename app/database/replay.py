@@ -76,7 +76,9 @@ def replay_transactions(
 
     source = TradeRepository(source_database)
     raw_transactions = source.get_raw_transactions(since=since, limit=limit)
-    source_trades = {trade.signature: trade for trade in source.get_trades()}
+    source_trades = {
+        (trade.signature, trade.wallet): trade for trade in source.get_trades()
+    }
     target = (
         None
         if dry_run
@@ -92,43 +94,50 @@ def replay_transactions(
     changed_signatures: list[str] = []
 
     for raw in raw_transactions:
-        summary = None
+        summaries: list[dict[str, Any]] = []
         for wallet in wallet_list:
             candidate = get_trade_summary(
                 raw.transaction, wallet, signature=raw.signature
             )
             if candidate is not None and candidate.get("mint"):
-                summary = candidate
-                break
+                summaries.append(candidate)
 
-        if summary is None or not summary.get("mint"):
+        settled = [
+            summary
+            for summary in summaries
+            if not (
+                summary.get("gross_sol") is not None
+                and summary.get("net_sol") is not None
+                and summary["gross_sol"] <= 0
+                and summary["net_sol"] <= 0
+            )
+        ]
+        if not settled:
             skipped += 1
             continue
-        if (
-            summary.get("gross_sol") is not None
-            and summary.get("net_sol") is not None
-            and summary["gross_sol"] <= 0
-            and summary["net_sol"] <= 0
-        ):
-            skipped += 1
-            continue
 
-        classified += 1
-        trade = Trade.from_summary(summary)
-        previous = source_trades.get(raw.signature)
-        if previous is None:
-            new += 1
-        elif _trade_fields(previous) == _trade_fields(trade):
-            unchanged += 1
-        else:
-            changed += 1
-            changed_signatures.append(raw.signature)
+        for summary in settled:
+            classified += 1
+            trade = Trade.from_summary(summary)
+            key = (trade.signature, trade.wallet)
+            previous = source_trades.get(key)
+            if previous is None:
+                new += 1
+            elif _trade_fields(previous) == _trade_fields(trade):
+                unchanged += 1
+            else:
+                changed += 1
+                changed_signatures.append(raw.signature)
 
-        if target is not None:
-            target.save_trade(trade)
+            if target is not None:
+                target.save_trade(trade)
 
     raw_signatures = {raw.signature for raw in raw_transactions}
-    missing_raw = len(set(source_trades) - raw_signatures)
+    missing_raw = sum(
+        1
+        for signature, _wallet in source_trades
+        if signature not in raw_signatures
+    )
     return ReplayReport(
         raw_count=len(raw_transactions),
         classified=classified,
@@ -137,7 +146,7 @@ def replay_transactions(
         changed=changed,
         new=new,
         missing_raw=missing_raw,
-        changed_signatures=tuple(changed_signatures),
+        changed_signatures=tuple(dict.fromkeys(changed_signatures)),
     )
 
 

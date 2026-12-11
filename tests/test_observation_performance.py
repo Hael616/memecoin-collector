@@ -63,7 +63,7 @@ def add_checkpoint(
     target = ENTRY_TIME + timedelta(seconds=elapsed_seconds)
     repository.save_observation_snapshot(
         ObservationSnapshot(
-            entry_snapshot_id=entry.transaction_signature,
+            entry_snapshot_id=entry.entry_key,
             wallet_address=entry.wallet_address,
             token_mint=entry.token_mint,
             observed_at=target + timedelta(seconds=late_seconds),

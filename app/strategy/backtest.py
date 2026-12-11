@@ -74,6 +74,7 @@ class BacktestTrade:
     signature: str
     mint: str
     wallet: str
+    label: str
     entry_time: datetime | None
     exit_time: datetime | None
     entry_price_sol: Decimal
@@ -103,7 +104,7 @@ class BacktestTrade:
         return {
             "signature": self.signature,
             "mint": self.mint,
-            "wallet": self.wallet,
+            "wallet": self.label,
             "entry_time": (
                 self.entry_time.isoformat() if self.entry_time is not None else None
             ),
@@ -383,6 +384,8 @@ def _simulate(
     entry: EntrySnapshot,
     observations: Sequence[ObservationSnapshot],
     config: BacktestConfig,
+    *,
+    label: str = "wallet_1",
 ) -> BacktestTrade | None:
     basis = _entry_market_price(entry)
     if basis is None or basis <= ZERO:
@@ -442,6 +445,7 @@ def _simulate(
         signature=entry.transaction_signature,
         mint=entry.token_mint,
         wallet=entry.wallet_address,
+        label=label,
         entry_time=entry.transaction_time,
         exit_time=chosen.observed_at,
         entry_price_sol=entry_price,
@@ -467,6 +471,10 @@ def run_backtest(
     config = config or BacktestConfig()
     repository = TradeRepository(database_path)
     wallets = resolve_wallets(database_path, wallet)
+    labels = {
+        watched: f"wallet_{index}"
+        for index, watched in enumerate(wallets, start=1)
+    }
 
     entries: list[EntrySnapshot] = []
     observations_by_entry: dict[str, list[ObservationSnapshot]] = defaultdict(list)
@@ -480,7 +488,7 @@ def run_backtest(
     skipped_no_checkpoints = 0
     skipped_filters = 0
     for entry in entries:
-        observations = observations_by_entry.get(entry.transaction_signature, [])
+        observations = observations_by_entry.get(entry.entry_key, [])
         latest = _latest_observation(observations)
         basis = _entry_market_price(entry)
         if basis is None or basis <= ZERO:
@@ -498,7 +506,12 @@ def run_backtest(
         if not _passes_filters(entry, latest, config):
             skipped_filters += 1
             continue
-        trade = _simulate(entry, observations, config)
+        trade = _simulate(
+            entry,
+            observations,
+            config,
+            label=labels.get(entry.wallet_address, "wallet_other"),
+        )
         if trade is not None:
             trades.append(trade)
 

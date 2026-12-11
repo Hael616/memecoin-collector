@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
 from functools import partial
+from typing import Any
 
 import httpx
 import websockets
@@ -77,120 +78,20 @@ def contains_trade_log(logs: list[str] | None) -> bool:
     )
 
 
-async def process_signature(
-    signature: str,
-    received_wall_time: float,
-    received_monotonic: float,
+async def _record_trade_summary(
+    summary: dict[str, Any],
     *,
-    http_client: httpx.AsyncClient,
+    signature: str,
+    transaction: dict[str, Any],
+    latency_ms: dict[str, Any],
+    timing: dict[str, datetime | None],
     repository: TradeRepository,
     market_data: MarketDataLayer,
+    http_client: httpx.AsyncClient,
     observation_tasks: set[asyncio.Task],
     active_observations: dict[str, set[asyncio.Task]],
-    rpc_slots: asyncio.Semaphore,
-    wallet_addresses: Sequence[str] | None = None,
-    ingest_mode: str = "wss",
-) -> bool:
-    signature_received_at = (
-        datetime.fromtimestamp(received_wall_time, tz=timezone.utc)
-        if received_wall_time
-        else None
-    )
-    retrieval_started_at = datetime.now(timezone.utc)
-    async with rpc_slots:
-        transaction, attempts = await get_transaction_with_retries(
-            signature, http_client
-        )
-    if transaction is None:
-        print(
-            f"Unable to fetch transaction {signature} after {attempts} attempts; "
-            "it will not be classified"
-        )
-        return False
-
-    retrieval_completed_at = datetime.now(timezone.utc)
-    rpc_finished = time.monotonic()
-    repository.save_raw_transaction(
-        signature, transaction, parser_version=PARSER_VERSION
-    )
-    wallets = (
-        tuple(wallet_addresses)
-        if wallet_addresses
-        else ((WALLET_ADDRESS,) if WALLET_ADDRESS else ())
-    )
-    summary = None
-    for wallet_address in wallets:
-        candidate = get_trade_summary(
-            transaction,
-            wallet_address,
-            signature=signature,
-        )
-        if candidate is not None:
-            summary = candidate
-            if candidate.get("mint"):
-                break
-    parser_finished = time.monotonic()
-    parsed_at = datetime.now(timezone.utc)
-    if summary is None or not summary.get("mint"):
-        if summary is not None and not summary.get("mint"):
-            print(f"Skipping trade {signature}: parser returned no token mint")
-        return True
-
-    if (
-        summary.get("gross_sol") is not None
-        and summary.get("net_sol") is not None
-        and summary["gross_sol"] <= 0
-        and summary["net_sol"] <= 0
-    ):
-        print(f"Skipping trade {signature}: no SOL settlement detected")
-        return True
-
-    detected_at = datetime.now(timezone.utc)
-    block_time = transaction.get("blockTime")
-    latency_ms = {
-        "ingest_mode": ingest_mode,
-        "block_to_wss_ms": (
-            round((received_wall_time - block_time) * 1000, 2)
-            if ingest_mode == "wss" and block_time is not None
-            else None
-        ),
-        "wss_to_rpc_ms": (
-            round((rpc_finished - received_monotonic) * 1000, 2)
-            if ingest_mode == "wss"
-            else None
-        ),
-        "rpc_to_parser_ms": round((parser_finished - rpc_finished) * 1000, 2),
-        "retrieval_ms": round(
-            (retrieval_completed_at - retrieval_started_at).total_seconds()
-            * 1000,
-            2,
-        ),
-        "retrieval_to_parser_ms": round(
-            (parsed_at - retrieval_completed_at).total_seconds() * 1000, 2
-        ),
-        "parser_to_detection_ms": round(
-            (detected_at - parsed_at).total_seconds() * 1000, 2
-        ),
-        "signature_to_retrieval_ms": (
-            round(
-                (retrieval_completed_at - signature_received_at).total_seconds()
-                * 1000,
-                2,
-            )
-            if signature_received_at is not None
-            else None
-        ),
-        "signature_received_at": (
-            signature_received_at.isoformat()
-            if signature_received_at is not None
-            else None
-        ),
-        "retrieval_started_at": retrieval_started_at.isoformat(),
-        "retrieval_completed_at": retrieval_completed_at.isoformat(),
-        "parsed_at": parsed_at.isoformat(),
-        "detected_at": detected_at.isoformat(),
-        "rpc_attempts": attempts,
-    }
+) -> None:
+    """Persist one wallet's trade and start its entry observation."""
     trade = Trade.from_summary(summary, latency_ms=latency_ms)
     repository.save_trade(trade)
     print(
@@ -279,13 +180,7 @@ async def process_signature(
                     "onchain": entry_state.get("raw_reference"),
                 },
                 onchain_state=entry_state,
-                timing={
-                    "signature_received_at": signature_received_at,
-                    "retrieval_started_at": retrieval_started_at,
-                    "retrieval_completed_at": retrieval_completed_at,
-                    "parsed_at": parsed_at,
-                    "detected_at": detected_at,
-                },
+                timing=timing,
             )
             repository.save_entry_snapshot(entry_snapshot)
             print(
@@ -325,6 +220,144 @@ async def process_signature(
                 market_data,
                 active_observations,
             )
+        )
+
+
+async def process_signature(
+    signature: str,
+    received_wall_time: float,
+    received_monotonic: float,
+    *,
+    http_client: httpx.AsyncClient,
+    repository: TradeRepository,
+    market_data: MarketDataLayer,
+    observation_tasks: set[asyncio.Task],
+    active_observations: dict[str, set[asyncio.Task]],
+    rpc_slots: asyncio.Semaphore,
+    wallet_addresses: Sequence[str] | None = None,
+    ingest_mode: str = "wss",
+) -> bool:
+    signature_received_at = (
+        datetime.fromtimestamp(received_wall_time, tz=timezone.utc)
+        if received_wall_time
+        else None
+    )
+    retrieval_started_at = datetime.now(timezone.utc)
+    async with rpc_slots:
+        transaction, attempts = await get_transaction_with_retries(
+            signature, http_client
+        )
+    if transaction is None:
+        print(
+            f"Unable to fetch transaction {signature} after {attempts} attempts; "
+            "it will not be classified"
+        )
+        return False
+
+    retrieval_completed_at = datetime.now(timezone.utc)
+    rpc_finished = time.monotonic()
+    repository.save_raw_transaction(
+        signature, transaction, parser_version=PARSER_VERSION
+    )
+    wallets = (
+        tuple(wallet_addresses)
+        if wallet_addresses
+        else ((WALLET_ADDRESS,) if WALLET_ADDRESS else ())
+    )
+    summaries: list[dict[str, Any]] = []
+    for wallet_address in wallets:
+        candidate = get_trade_summary(
+            transaction,
+            wallet_address,
+            signature=signature,
+        )
+        if candidate is not None and candidate.get("mint"):
+            summaries.append(candidate)
+    parser_finished = time.monotonic()
+    parsed_at = datetime.now(timezone.utc)
+    repository.mark_signature_seen(signature, wallets)
+    if not summaries:
+        return True
+
+    settled = [
+        summary
+        for summary in summaries
+        if not (
+            summary.get("gross_sol") is not None
+            and summary.get("net_sol") is not None
+            and summary["gross_sol"] <= 0
+            and summary["net_sol"] <= 0
+        )
+    ]
+    if not settled:
+        print(f"Skipping trade {signature}: no SOL settlement detected")
+        return True
+
+    detected_at = datetime.now(timezone.utc)
+    block_time = transaction.get("blockTime")
+    latency_ms = {
+        "ingest_mode": ingest_mode,
+        "block_to_wss_ms": (
+            round((received_wall_time - block_time) * 1000, 2)
+            if ingest_mode == "wss" and block_time is not None
+            else None
+        ),
+        "wss_to_rpc_ms": (
+            round((rpc_finished - received_monotonic) * 1000, 2)
+            if ingest_mode == "wss"
+            else None
+        ),
+        "rpc_to_parser_ms": round((parser_finished - rpc_finished) * 1000, 2),
+        "retrieval_ms": round(
+            (retrieval_completed_at - retrieval_started_at).total_seconds()
+            * 1000,
+            2,
+        ),
+        "retrieval_to_parser_ms": round(
+            (parsed_at - retrieval_completed_at).total_seconds() * 1000, 2
+        ),
+        "parser_to_detection_ms": round(
+            (detected_at - parsed_at).total_seconds() * 1000, 2
+        ),
+        "signature_to_retrieval_ms": (
+            round(
+                (retrieval_completed_at - signature_received_at).total_seconds()
+                * 1000,
+                2,
+            )
+            if signature_received_at is not None
+            else None
+        ),
+        "signature_received_at": (
+            signature_received_at.isoformat()
+            if signature_received_at is not None
+            else None
+        ),
+        "retrieval_started_at": retrieval_started_at.isoformat(),
+        "retrieval_completed_at": retrieval_completed_at.isoformat(),
+        "parsed_at": parsed_at.isoformat(),
+        "detected_at": detected_at.isoformat(),
+        "rpc_attempts": attempts,
+    }
+    timing = {
+        "signature_received_at": signature_received_at,
+        "retrieval_started_at": retrieval_started_at,
+        "retrieval_completed_at": retrieval_completed_at,
+        "parsed_at": parsed_at,
+        "detected_at": detected_at,
+    }
+    for summary in settled:
+        await _record_trade_summary(
+            summary,
+            signature=signature,
+            transaction=transaction,
+            latency_ms=latency_ms,
+            timing=timing,
+            repository=repository,
+            market_data=market_data,
+            http_client=http_client,
+            observation_tasks=observation_tasks,
+            active_observations=active_observations,
         )
     return True
 
@@ -452,7 +485,7 @@ async def backfill_cycle(
             if (
                 not signature
                 or signature in scheduled_signatures
-                or repository.has_trade(signature)
+                or repository.has_seen_signature(signature, wallet_address)
                 or failed_signatures.get(signature, 0) > time.monotonic()
             ):
                 continue
@@ -468,7 +501,7 @@ async def backfill_cycle(
                     observation_tasks=observation_tasks,
                     active_observations=active_observations,
                     rpc_slots=rpc_slots,
-                    wallet_addresses=(wallet_address,),
+                    wallet_addresses=wallets,
                     ingest_mode="backfill",
                 )
             )
@@ -645,7 +678,7 @@ async def monitor_wallet():
                                 observation_tasks=observation_tasks,
                                 active_observations=active_observations,
                                 rpc_slots=rpc_slots,
-                                wallet_addresses=(wallet_address,),
+                                wallet_addresses=wallets,
                             )
                         )
                         transaction_tasks.add(task)

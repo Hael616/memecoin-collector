@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -30,7 +31,7 @@ class TradeRepository:
         with get_connection(self.database_path) as connection:
             connection.executescript("""
 				CREATE TABLE IF NOT EXISTS trades (
-					signature TEXT PRIMARY KEY,
+					signature TEXT NOT NULL,
 					timestamp INTEGER,
 					timestamp_human TEXT,
 					wallet TEXT NOT NULL,
@@ -44,7 +45,8 @@ class TradeRepository:
 					gross_sol TEXT,
 					fee_sol TEXT,
 					net_sol TEXT,
-					tx_fee_sol TEXT
+					tx_fee_sol TEXT,
+					PRIMARY KEY (signature, wallet)
 				);
 				CREATE TABLE IF NOT EXISTS raw_transactions (
 					signature TEXT PRIMARY KEY,
@@ -56,11 +58,11 @@ class TradeRepository:
 				);
 				CREATE TABLE IF NOT EXISTS observations (
 					id INTEGER PRIMARY KEY AUTOINCREMENT,
-					signature TEXT NOT NULL UNIQUE,
+					entry_key TEXT NOT NULL UNIQUE,
 					started_at TEXT NOT NULL,
 					ends_at TEXT NOT NULL,
 					status TEXT NOT NULL,
-					FOREIGN KEY(signature) REFERENCES trades(signature)
+					FOREIGN KEY(entry_key) REFERENCES entry_snapshots(entry_key)
 				);
                 CREATE TABLE IF NOT EXISTS observation_snapshots (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -91,10 +93,11 @@ class TradeRepository:
                     raw_reference_json TEXT,
                     UNIQUE(entry_snapshot_id, elapsed_seconds),
                     FOREIGN KEY(entry_snapshot_id)
-                        REFERENCES entry_snapshots(transaction_signature)
+                        REFERENCES entry_snapshots(entry_key)
                 );
                 CREATE TABLE IF NOT EXISTS entry_snapshots (
-                    transaction_signature TEXT PRIMARY KEY,
+                    entry_key TEXT PRIMARY KEY,
+                    transaction_signature TEXT NOT NULL,
                     wallet_address TEXT NOT NULL,
                     token_mint TEXT NOT NULL,
                     slot INTEGER,
@@ -116,7 +119,14 @@ class TradeRepository:
                     market_cap_at_entry TEXT,
                     liquidity_at_entry TEXT,
                     source TEXT NOT NULL,
-                    raw_reference_json TEXT
+                    raw_reference_json TEXT,
+                    UNIQUE(transaction_signature, wallet_address)
+                );
+                CREATE TABLE IF NOT EXISTS seen_signatures (
+                    signature TEXT NOT NULL,
+                    wallet TEXT NOT NULL,
+                    seen_at TEXT NOT NULL,
+                    PRIMARY KEY (signature, wallet)
                 );
 				""")
             columns = {
@@ -134,6 +144,9 @@ class TradeRepository:
                     "ALTER TABLE observation_snapshots ADD COLUMN source TEXT NOT NULL DEFAULT 'unknown'"
                 )
             for column, definition in (
+                ("price", "TEXT"),
+                ("market_cap", "TEXT"),
+                ("liquidity", "TEXT"),
                 ("liquidity_unit", "TEXT"),
                 ("liquidity_sol", "TEXT"),
                 ("price_sol", "TEXT"),
@@ -160,6 +173,7 @@ class TradeRepository:
                 ("volume_source", "TEXT"),
                 ("volume_start_at", "TEXT"),
                 ("volume_end_at", "TEXT"),
+                ("raw_reference_json", "TEXT"),
             ):
                 if column not in columns:
                     connection.execute(
@@ -196,6 +210,9 @@ class TradeRepository:
                 ("token_price_sol_at_entry_gross", "TEXT"),
                 ("market_cap_sol_at_entry", "TEXT"),
                 ("liquidity_sol_at_entry", "TEXT"),
+                ("token_price_at_entry", "TEXT"),
+                ("market_cap_at_entry", "TEXT"),
+                ("liquidity_at_entry", "TEXT"),
                 ("signature_received_at", "TEXT"),
                 ("retrieval_started_at", "TEXT"),
                 ("retrieval_completed_at", "TEXT"),
@@ -206,6 +223,178 @@ class TradeRepository:
                     connection.execute(
                         f"ALTER TABLE entry_snapshots ADD COLUMN {column} {definition}"
                     )
+
+            self._migrate_multi_wallet_keys(connection)
+            connection.execute("""
+                INSERT OR IGNORE INTO seen_signatures (
+                    signature, wallet, seen_at
+                )
+                SELECT
+                    signature, wallet,
+                    COALESCE(timestamp_human, datetime('now'))
+                FROM trades
+            """)
+
+    @staticmethod
+    def _migrate_multi_wallet_keys(connection) -> None:
+        """Give trades, entries, and observation windows per-wallet identity.
+
+        Older databases keyed everything by transaction signature, so a
+        transaction involving two watched wallets could only keep the first
+        attribution. The rebuild adds a composite trade key and an entry key
+        derived from ``signature:wallet``.
+        """
+        trade_pk = [
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(trades)")
+            if row["pk"]
+        ]
+        if trade_pk != ["signature", "wallet"]:
+            connection.executescript("""
+                CREATE TABLE trades_multi (
+                    signature TEXT NOT NULL,
+                    timestamp INTEGER,
+                    timestamp_human TEXT,
+                    wallet TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    mint TEXT NOT NULL,
+                    sol_amount TEXT NOT NULL,
+                    token_amount TEXT NOT NULL,
+                    program TEXT NOT NULL,
+                    latency_json TEXT NOT NULL,
+                    token_decimals INTEGER,
+                    gross_sol TEXT,
+                    fee_sol TEXT,
+                    net_sol TEXT,
+                    tx_fee_sol TEXT,
+                    PRIMARY KEY (signature, wallet)
+                );
+                INSERT OR IGNORE INTO trades_multi (
+                    signature, timestamp, timestamp_human, wallet, side, mint,
+                    sol_amount, token_amount, program, latency_json,
+                    token_decimals, gross_sol, fee_sol, net_sol, tx_fee_sol
+                )
+                SELECT
+                    signature, timestamp, timestamp_human, wallet, side, mint,
+                    sol_amount, token_amount, program, latency_json,
+                    token_decimals, gross_sol, fee_sol, net_sol, tx_fee_sol
+                FROM trades;
+                DROP TABLE trades;
+                ALTER TABLE trades_multi RENAME TO trades;
+            """)
+
+        entry_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(entry_snapshots)")
+        }
+        if "entry_key" in entry_columns:
+            return
+
+        connection.executescript("""
+            CREATE TABLE entry_snapshots_multi (
+                entry_key TEXT PRIMARY KEY,
+                transaction_signature TEXT NOT NULL,
+                wallet_address TEXT NOT NULL,
+                token_mint TEXT NOT NULL,
+                slot INTEGER,
+                transaction_time TEXT,
+                observed_at TEXT NOT NULL,
+                snapshot_created_at TEXT NOT NULL,
+                detection_latency_ms REAL,
+                sol_spent TEXT NOT NULL,
+                token_amount TEXT NOT NULL,
+                token_decimals INTEGER,
+                token_price_sol_at_entry TEXT,
+                gross_sol_spent TEXT,
+                fee_sol TEXT,
+                tx_fee_sol TEXT,
+                token_price_sol_at_entry_gross TEXT,
+                market_cap_sol_at_entry TEXT,
+                liquidity_sol_at_entry TEXT,
+                token_price_at_entry TEXT,
+                market_cap_at_entry TEXT,
+                liquidity_at_entry TEXT,
+                source TEXT NOT NULL,
+                raw_reference_json TEXT,
+                signature_received_at TEXT,
+                retrieval_started_at TEXT,
+                retrieval_completed_at TEXT,
+                parsed_at TEXT,
+                detected_at TEXT,
+                UNIQUE(transaction_signature, wallet_address)
+            );
+            INSERT INTO entry_snapshots_multi (
+                entry_key, transaction_signature, wallet_address, token_mint,
+                slot, transaction_time, observed_at, snapshot_created_at,
+                detection_latency_ms, sol_spent, token_amount, token_decimals,
+                token_price_sol_at_entry, gross_sol_spent, fee_sol, tx_fee_sol,
+                token_price_sol_at_entry_gross, market_cap_sol_at_entry,
+                liquidity_sol_at_entry, token_price_at_entry,
+                market_cap_at_entry, liquidity_at_entry, source,
+                raw_reference_json, signature_received_at,
+                retrieval_started_at, retrieval_completed_at, parsed_at,
+                detected_at
+            )
+            SELECT
+                transaction_signature || ':' || wallet_address,
+                transaction_signature, wallet_address, token_mint, slot,
+                transaction_time, observed_at, snapshot_created_at,
+                detection_latency_ms, sol_spent, token_amount, token_decimals,
+                token_price_sol_at_entry, gross_sol_spent, fee_sol, tx_fee_sol,
+                token_price_sol_at_entry_gross, market_cap_sol_at_entry,
+                liquidity_sol_at_entry, token_price_at_entry,
+                market_cap_at_entry, liquidity_at_entry, source,
+                raw_reference_json, signature_received_at,
+                retrieval_started_at, retrieval_completed_at, parsed_at,
+                detected_at
+            FROM entry_snapshots;
+        """)
+        connection.execute("""
+            UPDATE observation_snapshots
+            SET entry_snapshot_id = entry_snapshot_id || ':' || (
+                SELECT wallet_address FROM entry_snapshots
+                WHERE transaction_signature = observation_snapshots.entry_snapshot_id
+            )
+            WHERE EXISTS (
+                SELECT 1 FROM entry_snapshots
+                WHERE transaction_signature = observation_snapshots.entry_snapshot_id
+            )
+        """)
+        observation_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(observations)")
+        }
+        if "signature" in observation_columns:
+            connection.executescript("""
+                CREATE TABLE observations_multi (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entry_key TEXT NOT NULL UNIQUE,
+                    started_at TEXT NOT NULL,
+                    ends_at TEXT NOT NULL,
+                    status TEXT NOT NULL
+                );
+                INSERT OR IGNORE INTO observations_multi (
+                    entry_key, started_at, ends_at, status
+                )
+                SELECT
+                    COALESCE(
+                        (
+                            SELECT e.transaction_signature || ':' || e.wallet_address
+                            FROM entry_snapshots e
+                            WHERE e.transaction_signature = o.signature
+                            LIMIT 1
+                        ),
+                        o.signature
+                    ),
+                    o.started_at, o.ends_at, o.status
+                FROM observations o;
+                DROP TABLE observations;
+                ALTER TABLE observations_multi RENAME TO observations;
+            """)
+        connection.executescript("""
+            DROP TABLE entry_snapshots;
+            ALTER TABLE entry_snapshots_multi RENAME TO entry_snapshots;
+        """)
 
     @staticmethod
     def _migrate_trades_to_text(connection) -> None:
@@ -222,7 +411,7 @@ class TradeRepository:
             return
         connection.executescript("""
             CREATE TABLE trades_text (
-                signature TEXT PRIMARY KEY,
+                signature TEXT NOT NULL,
                 timestamp INTEGER,
                 timestamp_human TEXT,
                 wallet TEXT NOT NULL,
@@ -236,7 +425,8 @@ class TradeRepository:
                 gross_sol TEXT,
                 fee_sol TEXT,
                 net_sol TEXT,
-                tx_fee_sol TEXT
+                tx_fee_sol TEXT,
+                PRIMARY KEY (signature, wallet)
             );
             INSERT INTO trades_text (
                 signature, timestamp, timestamp_human, wallet, side, mint,
@@ -299,12 +489,50 @@ class TradeRepository:
                 ),
             )
 
-    def has_trade(self, signature: str) -> bool:
+    def has_trade(self, signature: str, wallet: str | None = None) -> bool:
+        query = "SELECT 1 FROM trades WHERE signature = ?"
+        parameters: tuple[str, ...] = (signature,)
+        if wallet is not None:
+            query += " AND wallet = ?"
+            parameters = (signature, wallet)
+        query += " LIMIT 1"
+        with get_connection(self.database_path) as connection:
+            return (
+                connection.execute(query, parameters).fetchone() is not None
+            )
+
+    def mark_signature_seen(
+        self, signature: str, wallets: Sequence[str]
+    ) -> None:
+        """Remember that a signature was parsed for each watched wallet.
+
+        This is separate from trade existence: a signature can be a non-trade
+        for one wallet and a trade for another. Backfill uses it to avoid
+        reprocessing the same signature for the same wallet.
+        """
+        if not wallets:
+            return
+        seen_at = datetime.now(timezone.utc).isoformat()
+        with get_connection(self.database_path) as connection:
+            connection.executemany(
+                """
+                INSERT OR IGNORE INTO seen_signatures (
+                    signature, wallet, seen_at
+                ) VALUES (?, ?, ?)
+                """,
+                [(signature, wallet, seen_at) for wallet in wallets],
+            )
+
+    def has_seen_signature(self, signature: str, wallet: str) -> bool:
         with get_connection(self.database_path) as connection:
             return (
                 connection.execute(
-                    "SELECT 1 FROM trades WHERE signature = ? LIMIT 1",
-                    (signature,),
+                    """
+                    SELECT 1 FROM seen_signatures
+                    WHERE signature = ? AND wallet = ?
+                    LIMIT 1
+                    """,
+                    (signature, wallet),
                 ).fetchone()
                 is not None
             )
@@ -313,30 +541,31 @@ class TradeRepository:
         started = datetime.now(timezone.utc)
         ends = started.timestamp() + duration_seconds
         ends_at = datetime.fromtimestamp(ends, tz=timezone.utc)
+        entry_key = f"{trade.signature}:{trade.wallet}"
         with get_connection(self.database_path) as connection:
             connection.execute(
                 """
 				INSERT OR REPLACE INTO observations
-				(signature, started_at, ends_at, status)
+				(entry_key, started_at, ends_at, status)
 				VALUES (?, ?, ?, ?)
 				""",
                 (
-                    trade.signature,
+                    entry_key,
                     started.isoformat(),
                     ends_at.isoformat(),
                     "observing",
                 ),
             )
 
-    def finish_observation(self, signature: str) -> None:
+    def finish_observation(self, entry_key: str) -> None:
         """Mark an observation as complete."""
         with get_connection(self.database_path) as connection:
             connection.execute(
-                "UPDATE observations SET status = ? WHERE signature = ?",
-                ("complete", signature),
+                "UPDATE observations SET status = ? WHERE entry_key = ?",
+                ("complete", entry_key),
             )
 
-    def skip_observation(self, signature: str, *, reason: str) -> None:
+    def skip_observation(self, entry_key: str, *, reason: str) -> None:
         """Record that an observation window was deliberately not started.
 
         Backfilled entries older than the observation window must not be
@@ -347,12 +576,12 @@ class TradeRepository:
         with get_connection(self.database_path) as connection:
             connection.execute(
                 """
-                INSERT INTO observations (signature, started_at, ends_at, status)
+                INSERT INTO observations (entry_key, started_at, ends_at, status)
                 VALUES (?, ?, ?, ?)
-                ON CONFLICT(signature) DO UPDATE SET status = excluded.status
+                ON CONFLICT(entry_key) DO UPDATE SET status = excluded.status
                 """,
                 (
-                    signature,
+                    entry_key,
                     now.isoformat(),
                     now.isoformat(),
                     f"skipped:{reason}",
@@ -367,7 +596,7 @@ class TradeRepository:
             SELECT o.status, COUNT(*) AS count
             FROM observations o
             JOIN entry_snapshots e
-              ON e.transaction_signature = o.signature
+              ON e.entry_key = o.entry_key
         """
         parameters: tuple[str, ...] = ()
         if wallet is not None:
@@ -566,7 +795,8 @@ class TradeRepository:
             cursor = connection.execute(
                 """
                 INSERT INTO entry_snapshots (
-                    transaction_signature, wallet_address, token_mint, slot,
+                    entry_key, transaction_signature, wallet_address,
+                    token_mint, slot,
                     transaction_time, observed_at, snapshot_created_at,
                     detection_latency_ms,
                     signature_received_at, retrieval_started_at,
@@ -578,10 +808,11 @@ class TradeRepository:
                     market_cap_sol_at_entry, liquidity_sol_at_entry,
                     token_price_at_entry, market_cap_at_entry,
                     liquidity_at_entry, source, raw_reference_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(transaction_signature) DO NOTHING
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(entry_key) DO NOTHING
                 """,
                 (
+                    snapshot.entry_key,
                     snapshot.transaction_signature,
                     snapshot.wallet_address,
                     snapshot.token_mint,
@@ -830,7 +1061,7 @@ class TradeRepository:
         if wallet is not None:
             query += " WHERE wallet_address = ?"
             parameters = (wallet,)
-        query += " ORDER BY transaction_time, transaction_signature"
+        query += " ORDER BY transaction_time, transaction_signature, wallet_address"
 
         with get_connection(self.database_path) as connection:
             rows = connection.execute(query, parameters).fetchall()
@@ -1009,10 +1240,10 @@ class TradeRepository:
     ) -> dict[str, int]:
         """Return planned observation window seconds keyed by entry signature."""
         query = """
-            SELECT o.signature, o.started_at, o.ends_at
+            SELECT o.entry_key, o.started_at, o.ends_at
             FROM observations o
             JOIN entry_snapshots e
-              ON e.transaction_signature = o.signature
+              ON e.entry_key = o.entry_key
             WHERE o.status NOT LIKE 'skipped:%'
         """
         parameters: tuple[str, ...] = ()
@@ -1028,5 +1259,5 @@ class TradeRepository:
             ends = _datetime_value(row["ends_at"])
             if started is None or ends is None:
                 continue
-            durations[row["signature"]] = round((ends - started).total_seconds())
+            durations[row["entry_key"]] = round((ends - started).total_seconds())
         return durations

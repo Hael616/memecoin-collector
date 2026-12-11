@@ -287,7 +287,7 @@ def _latency_stats(
         for trade in trades
         if (trade.latency_ms or {}).get("ingest_mode") != "backfill"
     ]
-    live_signatures = {trade.signature for trade in live_trades}
+    live_pairs = {(trade.signature, trade.wallet) for trade in live_trades}
     stats: list[LatencyStats] = []
     for metric, label in LATENCY_METRICS:
         values: list[Decimal] = []
@@ -305,7 +305,7 @@ def _latency_stats(
         Decimal(str(entry.detection_latency_ms))
         for entry in entries
         if entry.detection_latency_ms is not None
-        and entry.transaction_signature in live_signatures
+        and (entry.transaction_signature, entry.wallet_address) in live_pairs
     ]
     if detection_values:
         stats.append(
@@ -359,13 +359,13 @@ def _range_buckets(
 
 def _cohort(
     entries: Sequence[EntrySnapshot],
-    by_signature: dict[str, EntryPerformance],
+    by_entry: dict[str, EntryPerformance],
 ) -> CohortOutcome:
     priced = [
-        by_signature[entry.transaction_signature]
+        by_entry[entry.entry_key]
         for entry in entries
-        if entry.transaction_signature in by_signature
-        and by_signature[entry.transaction_signature].is_priced
+        if entry.entry_key in by_entry
+        and by_entry[entry.entry_key].is_priced
     ]
     finals = [
         performance.final_return_pct
@@ -390,7 +390,7 @@ def _cohort(
 def _graduation_stats(
     entries: Sequence[EntrySnapshot],
     observations: Sequence[ObservationSnapshot],
-    by_signature: dict[str, EntryPerformance],
+    by_entry: dict[str, EntryPerformance],
 ) -> GraduationStats:
     latest: dict[str, ObservationSnapshot] = {}
     for observation in observations:
@@ -402,7 +402,7 @@ def _graduation_stats(
     not_graduated: list[EntrySnapshot] = []
     unknown = 0
     for entry in entries:
-        observation = latest.get(entry.transaction_signature)
+        observation = latest.get(entry.entry_key)
         if observation is None or observation.bonding_curve_complete is None:
             unknown += 1
         elif observation.bonding_curve_complete:
@@ -411,8 +411,8 @@ def _graduation_stats(
             not_graduated.append(entry)
 
     return GraduationStats(
-        graduated=_cohort(graduated, by_signature),
-        not_graduated=_cohort(not_graduated, by_signature),
+        graduated=_cohort(graduated, by_entry),
+        not_graduated=_cohort(not_graduated, by_entry),
         unknown_entries=unknown,
     )
 
@@ -504,11 +504,11 @@ def build_intelligence(
         if span_hours > ZERO:
             trades_per_day = Decimal(len(trades)) / (span_hours / Decimal(24))
 
-    by_signature = {entry.signature: entry for entry in post.entries}
+    by_entry = {entry.entry_key: entry for entry in post.entries}
     market_cap_pairs: list[tuple[Decimal, Decimal | None]] = []
     liquidity_pairs: list[tuple[Decimal, Decimal | None]] = []
     for entry in entries:
-        performance = by_signature.get(entry.transaction_signature)
+        performance = by_entry.get(entry.entry_key)
         final = performance.final_return_pct if performance is not None else None
         market_cap = _decimal(entry.market_cap_sol_at_entry)
         if market_cap is not None:
@@ -565,7 +565,7 @@ def build_intelligence(
         latency=_latency_stats(trades, entries),
         market_cap_ranges=_range_buckets(market_cap_pairs, MARKET_CAP_BUCKETS),
         liquidity_ranges=_range_buckets(liquidity_pairs, LIQUIDITY_BUCKETS),
-        graduation=_graduation_stats(entries, observations, by_signature),
+        graduation=_graduation_stats(entries, observations, by_entry),
     )
 
 

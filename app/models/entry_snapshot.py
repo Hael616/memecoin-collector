@@ -37,6 +37,15 @@ class EntrySnapshot:
     source: str = "on_chain"
     raw_reference: dict[str, Any] | None = None
 
+    @property
+    def entry_key(self) -> str:
+        """Stable identity for one wallet's entry in a transaction.
+
+        A Solana transaction can move balances for more than one watched
+        wallet, so the signature alone is not a unique entry key.
+        """
+        return f"{self.transaction_signature}:{self.wallet_address}"
+
     @classmethod
     def from_trade(
         cls,
@@ -125,6 +134,7 @@ class EntrySnapshot:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "entry_key": self.entry_key,
             "wallet_address": self.wallet_address,
             "token_mint": self.token_mint,
             "transaction_signature": self.transaction_signature,
