@@ -7,6 +7,7 @@ from app.config import (
     PUMP_AMM_PROGRAM_ID,
     PUMP_PROGRAM_ID,
     RAYDIUM_AMM_PROGRAM_ID,
+    RAYDIUM_CPMM_PROGRAM_ID,
     WSOL_MINT,
 )
 from app.detection.amm_parser import POOL_DISCRIMINATOR
@@ -17,6 +18,15 @@ from app.detection.raydium_amm import (
     MIN_POOL_SIZE,
     PC_MINT_OFFSET,
     PC_VAULT_OFFSET,
+)
+from app.detection.raydium_cpmm import (
+    MIN_POOL_SIZE as CPMM_MIN_POOL_SIZE,
+)
+from app.detection.raydium_cpmm import (
+    TOKEN_0_MINT_OFFSET,
+    TOKEN_0_VAULT_OFFSET,
+    TOKEN_1_MINT_OFFSET,
+    TOKEN_1_VAULT_OFFSET,
 )
 from app.sources.onchain import (
     LAMPORTS_PER_SOL,
@@ -523,8 +533,14 @@ def build_raydium_pool() -> bytes:
 
 
 class _RaydiumClient:
-    def __init__(self):
-        self.pool_data = build_raydium_pool()
+    def __init__(
+        self,
+        *,
+        pool_owner: str = RAYDIUM_AMM_PROGRAM_ID,
+        pool_data: bytes | None = None,
+    ):
+        self.pool_data = pool_data or build_raydium_pool()
+        self.pool_owner = pool_owner
         self.mint_supply = 1_000_000_000 * 10**6
         self.gpa_calls = 0
         self.dex_pairs = [
@@ -585,7 +601,7 @@ class _RaydiumClient:
                     {
                         "result": {
                             "value": {
-                                "owner": RAYDIUM_AMM_PROGRAM_ID,
+                                "owner": self.pool_owner,
                                 "data": [
                                     base64.b64encode(self.pool_data).decode()
                                 ],
@@ -650,3 +666,40 @@ def test_completed_curve_falls_back_to_raydium_amm_pool():
     assert state["liquidity_sol"] == Decimal("4")
     assert state["raw_reference"]["protocol"] == "raydium_amm"
     assert source._pool_protocols[AMM_BASE_MINT] == "raydium_amm"
+
+
+def build_cpmm_pool() -> bytes:
+    data = bytearray(CPMM_MIN_POOL_SIZE)
+    data[TOKEN_0_VAULT_OFFSET : TOKEN_0_VAULT_OFFSET + 32] = base58_decode(
+        AMM_BASE_VAULT
+    )
+    data[TOKEN_1_VAULT_OFFSET : TOKEN_1_VAULT_OFFSET + 32] = base58_decode(
+        AMM_QUOTE_VAULT
+    )
+    data[TOKEN_0_MINT_OFFSET : TOKEN_0_MINT_OFFSET + 32] = base58_decode(
+        AMM_BASE_MINT
+    )
+    data[TOKEN_1_MINT_OFFSET : TOKEN_1_MINT_OFFSET + 32] = base58_decode(
+        WSOL_MINT
+    )
+    return bytes(data)
+
+
+def test_completed_curve_falls_back_to_raydium_cpmm_pool():
+    client = _RaydiumClient(
+        pool_owner=RAYDIUM_CPMM_PROGRAM_ID,
+        pool_data=build_cpmm_pool(),
+    )
+    source = OnChainTokenStateSource()
+
+    state = asyncio.run(
+        source.get_state(AMM_BASE_MINT, client, ["curve-account"])
+    )
+
+    assert state is not None
+    assert state["amm_pool"] == RAYDIUM_POOL
+    assert state["bonding_curve_complete"] is True
+    assert state["price_sol"] == Decimal("0.000002")
+    assert state["liquidity_sol"] == Decimal("4")
+    assert state["raw_reference"]["protocol"] == "raydium_cpmm"
+    assert source._pool_protocols[AMM_BASE_MINT] == "raydium_cpmm"

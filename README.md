@@ -68,10 +68,10 @@ token-to-token swap does not appear as a zero-value sell.
 
 When a bonding curve reports complete, the collector resolves the PumpSwap pool
 and switches the same observation window to the pool's vaults. It never keeps
-returning the frozen curve price after graduation. PumpSwap and Raydium AMM v4
-pools are decoded on-chain. Pool discovery prefers `getProgramAccounts`; when
-the RPC rejects that method, DexScreener pair hints are used and the selected
-pool is still verified by decoding it on-chain.
+returning the frozen curve price after graduation. PumpSwap, Raydium AMM v4,
+and Raydium CPMM pools are decoded on-chain. Pool discovery prefers
+`getProgramAccounts`; when the RPC rejects that method, DexScreener pair hints
+are used and the selected pool is still verified by decoding it on-chain.
 
 Mint decimals are read from the mint account and cached. USD values (`price`,
 `market_cap`, `liquidity`) are optional enrichment: when a SOL/USD rate is
@@ -328,9 +328,9 @@ legacy-database migration.
 - One trade row is stored per signature. If two watched wallets trade the same
   transaction, it is attributed to the first matching wallet.
 - Supports Pump.fun and Pump AMM (PumpSwap) trades only.
-- Graduated PumpSwap and Raydium AMM v4 pools are decoded on-chain. Raydium
-  CLMM/CPMM, Meteora, and Orca layouts are not decoded yet; their market data
-  remains external enrichment.
+- Graduated PumpSwap, Raydium AMM v4, and Raydium CPMM pools are decoded
+  on-chain. Raydium CLMM, Meteora, and Orca layouts are not decoded yet; their
+  market data remains external enrichment.
 - PumpSwap pools quoted in a non-SOL asset need an external quote/SOL rate:
   the quote asset's deepest WSOL pair is used, with a USD/SOL fallback. The
   pool price and reserves themselves remain on-chain.
