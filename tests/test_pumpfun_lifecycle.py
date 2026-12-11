@@ -40,12 +40,18 @@ class FakeRepository:
     def __init__(self):
         self.trades = []
         self.entries = []
+        self.raw_transactions = []
 
     def save_trade(self, trade):
         self.trades.append(trade)
 
     def save_entry_snapshot(self, entry):
         self.entries.append(entry)
+
+    def save_raw_transaction(self, signature, transaction, *, parser_version=None):
+        self.raw_transactions.append(
+            (signature, transaction, parser_version)
+        )
 
     def has_trade(self, signature):
         return False

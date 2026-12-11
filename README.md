@@ -158,6 +158,7 @@ The collector writes to `DATABASE_PATH` (default
 `data/memecoin_collector.db`). Tables:
 
 - `trades` — every parsed Pump.fun buy/sell
+- `raw_transactions` — raw RPC evidence keyed by signature, for replay/audit
 - `entry_snapshots` — one immutable snapshot per buy
 - `observations` — observation window state per entry
 - `observation_snapshots` — token state and trade activity at each checkpoint
@@ -180,6 +181,25 @@ python -m app.database.reset --yes  # skip the prompt
 ```
 
 The `data/` directory and SQLite files are gitignored.
+
+## Raw evidence and replay
+
+Each fetched transaction is stored in `raw_transactions` before parsing, keyed
+by signature and tagged with the parser version. Replay the current parser over
+that evidence into a separate database (the source is never modified):
+
+```bash
+python -m app.database.replay \
+  --source-database data/memecoin_collector.db \
+  --target-database /tmp/replay.db
+
+python -m app.database.replay --dry-run
+```
+
+Replay rebuilds normalized **trades** only. Historical entry market state and
+observation checkpoints cannot be reconstructed from the transaction alone, so
+they stay in the original database. The report shows unchanged, changed, and new
+trades plus source trades that have no raw evidence.
 
 ## Wallet performance report
 
@@ -265,7 +285,7 @@ performance, wallet performance, and the legacy-database migration.
 | `app/detection/` | Pump.fun instruction/log parsing and trade classification |
 | `app/observation/` | Post-entry checkpoint scheduling, capture, and performance reporting |
 | `app/snapshots/` | Entry snapshot construction |
-| `app/database/` | SQLite connection, repositories, reset, and watch tools |
+| `app/database/` | SQLite connection, repositories, replay, reset, and watch tools |
 | `app/models/` | Dataclasses for trades, tokens, wallets, and snapshots |
 | `app/analytics/` | All-in wallet trading performance and reporting CLI |
 | `tests/` | Parser, snapshot, observation, market-data, and analytics tests |

@@ -5,6 +5,7 @@ from decimal import Decimal
 from app.database.connection import get_connection
 from app.models.entry_snapshot import EntrySnapshot
 from app.models.observation import ObservationSnapshot
+from app.models.raw_transaction import RawTransaction
 from app.models.trade import Trade
 
 
@@ -44,6 +45,14 @@ class TradeRepository:
 					fee_sol TEXT,
 					net_sol TEXT,
 					tx_fee_sol TEXT
+				);
+				CREATE TABLE IF NOT EXISTS raw_transactions (
+					signature TEXT PRIMARY KEY,
+					slot INTEGER,
+					block_time INTEGER,
+					fetched_at TEXT NOT NULL,
+					parser_version TEXT,
+					transaction_json TEXT NOT NULL
 				);
 				CREATE TABLE IF NOT EXISTS observations (
 					id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -527,6 +536,90 @@ class TradeRepository:
                 ),
             )
             return cursor.rowcount == 1
+
+    def save_raw_transaction(
+        self,
+        signature: str,
+        transaction: dict,
+        *,
+        parser_version: str | None = None,
+    ) -> bool:
+        """Persist raw RPC evidence once, keyed by transaction signature."""
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        with get_connection(self.database_path) as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO raw_transactions (
+                    signature, slot, block_time, fetched_at,
+                    parser_version, transaction_json
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(signature) DO NOTHING
+                """,
+                (
+                    signature,
+                    transaction.get("slot"),
+                    transaction.get("blockTime"),
+                    fetched_at,
+                    parser_version,
+                    json.dumps(transaction),
+                ),
+            )
+            return cursor.rowcount == 1
+
+    @staticmethod
+    def _raw_transaction_from_row(row) -> RawTransaction | None:
+        try:
+            transaction = json.loads(row["transaction_json"])
+        except (TypeError, ValueError):
+            return None
+        fetched_at = _datetime_value(row["fetched_at"])
+        if fetched_at is None:
+            return None
+        return RawTransaction(
+            signature=row["signature"],
+            slot=row["slot"],
+            block_time=row["block_time"],
+            fetched_at=fetched_at,
+            transaction=transaction,
+            parser_version=row["parser_version"],
+        )
+
+    def get_raw_transaction(self, signature: str) -> RawTransaction | None:
+        with get_connection(self.database_path) as connection:
+            row = connection.execute(
+                "SELECT * FROM raw_transactions WHERE signature = ?",
+                (signature,),
+            ).fetchone()
+        return self._raw_transaction_from_row(row) if row is not None else None
+
+    def get_raw_transactions(
+        self, *, since: int | None = None, limit: int | None = None
+    ) -> list[RawTransaction]:
+        query = "SELECT * FROM raw_transactions"
+        parameters: list[object] = []
+        if since is not None:
+            query += " WHERE block_time >= ?"
+            parameters.append(since)
+        query += " ORDER BY COALESCE(block_time, 0), COALESCE(slot, 0), signature"
+        if limit is not None:
+            query += " LIMIT ?"
+            parameters.append(limit)
+
+        with get_connection(self.database_path) as connection:
+            rows = connection.execute(query, tuple(parameters)).fetchall()
+
+        transactions: list[RawTransaction] = []
+        for row in rows:
+            raw = self._raw_transaction_from_row(row)
+            if raw is not None:
+                transactions.append(raw)
+        return transactions
+
+    def count_raw_transactions(self) -> int:
+        with get_connection(self.database_path) as connection:
+            return connection.execute(
+                "SELECT COUNT(*) FROM raw_transactions"
+            ).fetchone()[0]
 
     def get_trades(self, wallet: str | None = None) -> list[Trade]:
         """Return trades ordered by time, optionally filtered to one wallet."""

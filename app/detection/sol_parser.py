@@ -17,6 +17,7 @@ from app.detection.pump_event import (
 
 LAMPORTS_PER_SOL = 1_000_000_000
 PUMP_PROGRAM_IDS = {PUMP_PROGRAM_ID, PUMP_AMM_PROGRAM_ID}
+PARSER_VERSION = "1"
 
 
 def lamports_to_sol(lamports: int) -> Decimal:

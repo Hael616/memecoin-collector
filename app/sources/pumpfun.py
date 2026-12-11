@@ -25,7 +25,7 @@ from app.detection.amm_parser import (
     apply_quote_price_sol,
     apply_virtual_quote_reserves,
 )
-from app.detection.sol_parser import get_trade_summary
+from app.detection.sol_parser import PARSER_VERSION, get_trade_summary
 from app.models.trade import Trade
 from app.observation.tracker import observe_entry
 from app.snapshots.entry_snapshot import create_entry_snapshot
@@ -101,6 +101,9 @@ async def process_signature(
         return False
 
     rpc_finished = time.monotonic()
+    repository.save_raw_transaction(
+        signature, transaction, parser_version=PARSER_VERSION
+    )
     wallets = (
         tuple(wallet_addresses)
         if wallet_addresses
