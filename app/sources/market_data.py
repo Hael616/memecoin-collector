@@ -10,6 +10,7 @@ import httpx
 from app.config import (
     BITQUERY_API_KEY,
     BITQUERY_GRAPHQL_URL,
+    DEXSCREENER_TOKEN_URL,
     ONCHAIN_STATE_REFRESH_SECONDS,
     SUPPLEMENTARY_MISSING_RETRY_SECONDS,
     SUPPLEMENTARY_STATE_REFRESH_SECONDS,
@@ -18,7 +19,6 @@ from app.config import (
 from app.detection.amm_parser import apply_quote_price_sol
 from app.sources.onchain import OnChainTokenStateSource
 
-DEXSCREENER_TOKEN_URL = "https://api.dexscreener.com/token-pairs/v1/solana/{}"
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
 

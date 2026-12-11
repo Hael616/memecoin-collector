@@ -207,6 +207,11 @@ class _AmmClient:
         quote_decimals: int = 9,
         quote_amount: str = "2000000000",
         virtual_quote_reserves: int = 0,
+        curve_address: str | None = None,
+        curve_data: bytes | None = None,
+        program_accounts: list[dict] | None = None,
+        program_accounts_error: bool = False,
+        dex_pairs: list[dict] | None = None,
     ):
         self.pool_data = build_pool_account(
             quote_mint=quote_mint,
@@ -216,12 +221,48 @@ class _AmmClient:
         self.quote_mint = quote_mint
         self.quote_decimals = quote_decimals
         self.quote_amount = quote_amount
+        self.curve_address = curve_address
+        self.curve_data = curve_data
+        self.program_accounts = program_accounts or []
+        self.program_accounts_error = program_accounts_error
+        self.dex_pairs = dex_pairs or []
+        self.gpa_calls = 0
+
+    async def get(self, url, timeout):
+        return _FakeResponse(self.dex_pairs)
 
     async def post(self, url, json, timeout):
         method = json["method"]
+        if method == "getProgramAccounts":
+            self.gpa_calls += 1
+            if self.program_accounts_error:
+                return _FakeResponse(
+                    {"error": {"code": -32600, "message": "too many accounts"}}
+                )
+            return _FakeResponse({"result": self.program_accounts})
+
         if method == "getAccountInfo":
             address = json["params"][0]
             encoding = json["params"][1]["encoding"]
+            if (
+                self.curve_address is not None
+                and address == self.curve_address
+                and encoding == "base64"
+            ):
+                return _FakeResponse(
+                    {
+                        "result": {
+                            "value": {
+                                "owner": PUMP_PROGRAM_ID,
+                                "data": [
+                                    base64.b64encode(
+                                        self.curve_data or b""
+                                    ).decode()
+                                ],
+                            }
+                        }
+                    }
+                )
             if address == AMM_BASE_MINT and encoding == "jsonParsed":
                 return _FakeResponse(
                     {
@@ -361,3 +402,91 @@ def test_amm_pool_state_applies_virtual_quote_reserves():
     assert state["effective_quote_reserves"] == Decimal("3")
     assert state["price_quote"] == Decimal("0.000003")
     assert state["liquidity_quote"] == Decimal("6")
+
+
+def build_completed_curve() -> bytes:
+    return build_curve(
+        virtual_token=1_073_000_000 * 10**6,
+        virtual_sol=30_000_000_000,
+        supply=1_000_000_000 * 10**6,
+        complete=True,
+    )
+
+
+def test_completed_curve_switches_to_pump_amm_pool():
+    client = _AmmClient(
+        curve_address="curve-account",
+        curve_data=build_completed_curve(),
+        program_accounts=[
+            {
+                "pubkey": AMM_POOL,
+                "account": {"owner": PUMP_AMM_PROGRAM_ID},
+            }
+        ],
+    )
+    source = OnChainTokenStateSource()
+
+    state = asyncio.run(
+        source.get_state(AMM_BASE_MINT, client, ["curve-account"])
+    )
+
+    assert state is not None
+    assert state["amm_pool"] == AMM_POOL
+    assert state["bonding_curve_complete"] is True
+    assert state["price_sol"] == Decimal("0.000002")
+    assert state["token_total_supply_ui"] == Decimal("1000000000")
+
+
+def test_completed_curve_without_pool_does_not_use_curve_price():
+    client = _AmmClient(
+        curve_address="curve-account",
+        curve_data=build_completed_curve(),
+        program_accounts=[],
+    )
+    source = OnChainTokenStateSource()
+
+    state = asyncio.run(
+        source.get_state(AMM_BASE_MINT, client, ["curve-account"])
+    )
+
+    assert state is not None
+    assert state["bonding_curve_complete"] is True
+    assert state["source"] == "solana_graduated"
+    assert "price_sol" not in state
+    assert "liquidity_sol" not in state
+    assert state["token_total_supply_ui"] == Decimal("1000000000")
+    assert client.gpa_calls == 2
+
+    # Negative lookup is cached briefly; a second refresh must not re-query.
+    asyncio.run(source.get_state(AMM_BASE_MINT, client))
+    assert client.gpa_calls == 2
+
+
+def test_completed_curve_uses_dexscreener_pool_discovery():
+    client = _AmmClient(
+        curve_address="curve-account",
+        curve_data=build_completed_curve(),
+        program_accounts_error=True,
+        dex_pairs=[
+            {
+                "dexId": "pumpswap",
+                "pairAddress": AMM_POOL,
+                "liquidity": {"usd": 10_000},
+            }
+        ],
+    )
+    source = OnChainTokenStateSource()
+
+    state = asyncio.run(
+        source.get_state(AMM_BASE_MINT, client, ["curve-account"])
+    )
+
+    assert state is not None
+    assert state["amm_pool"] == AMM_POOL
+    assert state["price_sol"] == Decimal("0.000002")
+    assert state["raw_reference"]["pool_discovery"] == "dexscreener"
+    assert client.gpa_calls == 1
+
+    # The failed getProgramAccounts capability is remembered.
+    asyncio.run(source.get_state(AMM_BASE_MINT, client))
+    assert client.gpa_calls == 1

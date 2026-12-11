@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from app.config import (
+    DEXSCREENER_TOKEN_URL,
     PUMP_AMM_PROGRAM_ID,
     PUMP_PROGRAM_ID,
     SOLANA_RPC_URL,
@@ -19,6 +20,7 @@ from app.detection.amm_parser import decode_amm_pool
 LAMPORTS_PER_SOL = Decimal("1000000000")
 PUMP_TOKEN_DECIMALS = 6
 PUMP_BONDING_CURVE_MIN_SIZE = 49
+POOL_LOOKUP_RETRY_SECONDS = 30.0
 
 
 def decode_bonding_curve(
@@ -59,6 +61,9 @@ class OnChainTokenStateSource:
         self._selected_accounts: dict[str, str] = {}
         self._selected_pools: dict[str, str] = {}
         self._mint_metadata: dict[str, dict[str, int]] = {}
+        self._pool_lookup_cache: dict[str, tuple[float, str | None]] = {}
+        self._pool_discovery: dict[str, str] = {}
+        self._gpa_supported: bool | None = None
 
     async def _get_account(
         self, address: str, client: httpx.AsyncClient, *, encoding: str = "base64"
@@ -103,6 +108,108 @@ class OnChainTokenStateSource:
         values = result.get("value")
         return values if isinstance(values, list) else None
 
+    async def _get_program_accounts(
+        self,
+        program_id: str,
+        filters: list[dict[str, Any]],
+        client: httpx.AsyncClient,
+    ) -> list[dict[str, Any]] | None:
+        payload = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getProgramAccounts",
+            "params": [
+                program_id,
+                {
+                    "encoding": "base64",
+                    "commitment": "confirmed",
+                    "dataSlice": {"offset": 0, "length": 0},
+                    "filters": filters,
+                },
+            ],
+        }
+        try:
+            response = await client.post(
+                SOLANA_RPC_URL, json=payload, timeout=10.0
+            )
+            response.raise_for_status()
+            result = response.json().get("result")
+        except (httpx.HTTPError, ValueError):
+            return None
+        return result if isinstance(result, list) else None
+
+    async def find_pump_amm_pool(
+        self, mint: str, client: httpx.AsyncClient
+    ) -> str | None:
+        """Find the PumpSwap pool for a graduated token.
+
+        Prefer on-chain discovery. Some RPC tiers reject getProgramAccounts,
+        so fall back to DexScreener's PumpSwap pair address and verify it by
+        decoding the pool on-chain before use.
+        """
+        now = asyncio.get_running_loop().time()
+        cached = self._pool_lookup_cache.get(mint)
+        if cached is not None and now - cached[0] < POOL_LOOKUP_RETRY_SECONDS:
+            return cached[1]
+
+        pool = None
+        if self._gpa_supported is not False:
+            accounts = await self._get_program_accounts(
+                PUMP_AMM_PROGRAM_ID,
+                [
+                    {"memcmp": {"offset": 43, "bytes": mint}},
+                    {"memcmp": {"offset": 75, "bytes": WSOL_MINT}},
+                ],
+                client,
+            )
+            if accounts is None:
+                self._gpa_supported = False
+            else:
+                self._gpa_supported = True
+                if accounts:
+                    pool = accounts[0].get("pubkey")
+                if pool is None:
+                    accounts = await self._get_program_accounts(
+                        PUMP_AMM_PROGRAM_ID,
+                        [{"memcmp": {"offset": 43, "bytes": mint}}],
+                        client,
+                    )
+                    if accounts is None:
+                        self._gpa_supported = False
+                    elif accounts:
+                        pool = accounts[0].get("pubkey")
+            if pool is not None:
+                self._pool_discovery[mint] = "pump_amm_gpa"
+
+        if pool is None:
+            try:
+                response = await client.get(
+                    DEXSCREENER_TOKEN_URL.format(mint), timeout=10.0
+                )
+                response.raise_for_status()
+                pairs = response.json()
+            except (httpx.HTTPError, ValueError):
+                pairs = None
+            if isinstance(pairs, list):
+                candidates = [
+                    pair
+                    for pair in pairs
+                    if pair.get("dexId") == "pumpswap"
+                    and pair.get("pairAddress")
+                ]
+                if candidates:
+                    best = max(
+                        candidates,
+                        key=lambda pair: float(
+                            (pair.get("liquidity") or {}).get("usd") or 0
+                        ),
+                    )
+                    pool = best["pairAddress"]
+                    self._pool_discovery[mint] = "dexscreener"
+
+        self._pool_lookup_cache[mint] = (now, pool)
+        return pool
+
     @staticmethod
     def _token_account_amount(
         account: dict[str, Any] | None, mint: str
@@ -146,6 +253,8 @@ class OnChainTokenStateSource:
         self._selected_accounts.pop(mint, None)
         self._selected_pools.pop(mint, None)
         self._mint_metadata.pop(mint, None)
+        self._pool_lookup_cache.pop(mint, None)
+        self._pool_discovery.pop(mint, None)
 
     async def _get_amm_state(
         self,
@@ -210,6 +319,7 @@ class OnChainTokenStateSource:
                 "base_vault": pool["base_vault"],
                 "quote_vault": pool["quote_vault"],
                 "mint": mint,
+                "pool_discovery": self._pool_discovery.get(mint, "provided"),
             },
         }
         if metadata is not None:
@@ -288,6 +398,40 @@ class OnChainTokenStateSource:
                 state["token_total_supply_ui"] = total_supply_ui
                 if state.get("price_sol") is not None:
                     state["market_cap_sol"] = total_supply_ui * state["price_sol"]
+
+            if state["bonding_curve_complete"]:
+                pool_address = await self.find_pump_amm_pool(mint, client)
+                if pool_address:
+                    self._selected_pools[mint] = pool_address
+                    amm_state = await self._get_amm_state(
+                        mint, pool_address, client, metadata
+                    )
+                    if amm_state is not None:
+                        amm_state["bonding_curve_complete"] = True
+                        return amm_state
+                    self._selected_pools.pop(mint, None)
+
+                # Never keep returning a frozen curve price after graduation.
+                # External enrichment may still fill USD price/market cap.
+                graduated: dict[str, Any] = {
+                    "bonding_curve_complete": True,
+                    "token_decimals": token_decimals,
+                    "source": "solana_graduated",
+                    "raw_reference": {
+                        "bonding_curve_account": address,
+                        "mint": mint,
+                        "graduated": True,
+                    },
+                }
+                if metadata is not None:
+                    graduated["token_total_supply"] = metadata["supply"]
+                    graduated["token_total_supply_ui"] = (
+                        Decimal(metadata["supply"])
+                        / (Decimal(10) ** token_decimals)
+                    )
+                self._selected_accounts[mint] = address
+                return graduated
+
             if state["liquidity_sol"] <= Decimal("1000000"):
                 state["source"] = "solana"
                 state["raw_reference"] = {

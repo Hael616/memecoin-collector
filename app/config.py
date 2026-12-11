@@ -65,6 +65,7 @@ BITQUERY_GRAPHQL_URL = os.getenv(
     "BITQUERY_GRAPHQL_URL", "https://streaming.bitquery.io/graphql"
 )
 BITQUERY_API_KEY = os.getenv("BITQUERY_API_KEY")
+DEXSCREENER_TOKEN_URL = "https://api.dexscreener.com/token-pairs/v1/solana/{}"
 
 PUMP_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
 PUMP_AMM_PROGRAM_ID = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"

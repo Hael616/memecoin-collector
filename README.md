@@ -66,6 +66,12 @@ not the wallet's native SOL delta, because Jupiter routes often move wrapped SOL
 through temporary token accounts. Trades with no SOL settlement are skipped so a
 token-to-token swap does not appear as a zero-value sell.
 
+When a bonding curve reports complete, the collector resolves the PumpSwap pool
+and switches the same observation window to the pool's vaults. It never keeps
+returning the frozen curve price after graduation. Pool discovery prefers
+`getProgramAccounts`; when the RPC rejects that method, the DexScreener
+PumpSwap pair is used as a hint and the pool is still verified on-chain.
+
 Mint decimals are read from the mint account and cached. USD values (`price`,
 `market_cap`, `liquidity`) are optional enrichment: when a SOL/USD rate is
 available they are derived from the SOL-denominated fields, otherwise they stay
@@ -270,6 +276,9 @@ performance, wallet performance, and the legacy-database migration.
 - One trade row is stored per signature. If two watched wallets trade the same
   transaction, it is attributed to the first matching wallet.
 - Supports Pump.fun and Pump AMM (PumpSwap) trades only.
+- Graduated PumpSwap pools are decoded on-chain. Other DEX layouts (Raydium,
+  Meteora, Orca) are not decoded yet; their market data remains external
+  enrichment.
 - PumpSwap pools quoted in a non-SOL asset need an external quote/SOL rate:
   the quote asset's deepest WSOL pair is used, with a USD/SOL fallback. The
   pool price and reserves themselves remain on-chain.
