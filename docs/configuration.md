@@ -1,0 +1,113 @@
+# Configuration
+
+All settings are environment variables read through `app/config.py`;
+`python-dotenv` loads `.env` automatically. Never commit `.env`.
+
+## Settings
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `WALLET_ADDRESS` | none | Wallet to monitor (single-wallet shorthand) |
+| `WALLET_ADDRESSES` | none | Comma-separated wallets; falls back to `WALLET_ADDRESS` |
+| `SOLANA_RPC_URL` | `https://api.mainnet.solana.com` | HTTP RPC endpoint |
+| `SOLANA_WSS_URL` | `wss://api.mainnet.solana.com` | WebSocket RPC endpoint |
+| `DATABASE_PATH` | `data/memecoin_collector.db` | SQLite database path |
+| `OBSERVATION_SECONDS` | `180` | Total post-entry observation window |
+| `OBSERVATION_INTERVAL_SECONDS` | `10` | Spacing between checkpoints |
+| `OBSERVE_AFTER_SELL` | `1` | Keep observing the token after the wallet sells |
+| `SIGNATURE_BACKFILL_SECONDS` | `0` | Signature polling interval; `0` disables it |
+| `SIGNATURE_BACKFILL_LIMIT` | `50` | Signatures fetched per wallet per poll |
+| `SIGNATURE_BACKFILL_MAX_PER_CYCLE` | `10` | Global signatures scheduled per backfill cycle |
+| `RPC_RATE_LIMIT_COOLDOWN_SECONDS` | `30` | Cooldown after an RPC rate-limit response |
+| `FAILED_SIGNATURE_RETRY_SECONDS` | `300` | Delay before retrying a failed fetch |
+| `ONCHAIN_STATE_REFRESH_SECONDS` | `10` | On-chain state refresh interval |
+| `SUPPLEMENTARY_STATE_REFRESH_SECONDS` | `30` | DexScreener/Bitquery refresh interval |
+| `SUPPLEMENTARY_MISSING_RETRY_SECONDS` | `5` | Retry interval when enrichment fields are missing |
+| `BITQUERY_GRAPHQL_URL` | `https://streaming.bitquery.io/graphql` | Bitquery endpoint |
+| `BITQUERY_API_KEY` | none | Optional Bitquery API key |
+
+## Observation window
+
+Checkpoints are scheduled at `entry_time + interval`. The intervals are derived
+from `OBSERVATION_SECONDS` and `OBSERVATION_INTERVAL_SECONDS`, so the defaults
+are `10, 20, ..., 180` seconds.
+
+- A checkpoint more than 5 seconds late is skipped, not recorded under the wrong
+  target time.
+- Backfilled entries whose window has already passed are skipped and recorded in
+  `observations` as `skipped:stale_entry`.
+- `OBSERVE_AFTER_SELL=1` keeps the window running after the wallet sells so the
+  post-entry path is not censored by the exit. Set it to `0` to stop at the sell.
+- A value captured from a stale refresh is distinguishable because each
+  checkpoint stores `market_data_time` and `market_data_age_ms`.
+
+### Activity fields
+
+- `buy_volume`, `sell_volume`, `total_volume`, `net_flow` are **cumulative gross
+  SOL** from entry to the checkpoint.
+- `interval_*` fields are the gross SOL flow inside just that interval.
+- Counts use the same cumulative/interval split.
+- Rows carry `volume_basis=gross_sol`, `volume_source=observed_trades`, and the
+  `volume_start_at` / `volume_end_at` window.
+- External `volume` from providers is separate enrichment and is never mixed
+  with observed-trade volume.
+
+## Backfill
+
+- At most `SIGNATURE_BACKFILL_MAX_PER_CYCLE` signatures are scheduled per cycle
+  across all wallets.
+- Wallet priority rotates so no wallet is permanently starved.
+- Scheduling pauses while the RPC is cooling down after a rate-limit response.
+- `seen_signatures` records `(signature, wallet)` so a signature is processed
+  once per wallet, including when it is a non-trade for that wallet.
+- Live WebSocket events are processed immediately; backfill is the catch-up
+  path, not the primary source.
+
+A stable free-tier starting point is:
+
+```text
+SIGNATURE_BACKFILL_SECONDS=3
+SIGNATURE_BACKFILL_LIMIT=5
+SIGNATURE_BACKFILL_MAX_PER_CYCLE=10
+```
+
+## Timing and provenance
+
+Entry snapshots preserve the full detection chain separately:
+
+- `signature_received_at`
+- `retrieval_started_at`
+- `retrieval_completed_at`
+- `parsed_at`
+- `detected_at`
+- `observed_at`
+- `snapshot_created_at`
+
+Trade `latency_json` also records derived durations and `ingest_mode`
+(`wss` or `backfill`). Backfilled signatures are excluded from live block/WSS
+latency because their receipt time is the backfill time, not the original
+broadcast.
+
+## Fomo wallet import
+
+Fomo is a discovery source, not a trade source. Imported wallets enter the same
+monitor and every trade is still verified from Solana data.
+
+```bash
+python -m app.sources.fomo --file wallets.json
+python -m app.sources.fomo --file wallets.txt
+python -m app.sources.fomo --list
+```
+
+JSON accepts a list of addresses, objects with `address`/`wallet` and optional
+`label`/`metadata`, or a `{"wallets": [...]}` wrapper. Text files accept one
+address per line, optionally `address,label`. Metadata is stored in the
+`wallets` table and is never treated as proof of a trade. Restart the collector
+to pick up newly imported wallets.
+
+## Units
+
+SOL is canonical. USD values are optional enrichment and are labeled with their
+source. Buys cost `gross_sol + tx_fee_sol`; sells credit
+`net_sol - tx_fee_sol`. Temporary associated-token-account rent is excluded.
+See the [README](../README.md#units-and-accounting) for the field definitions.
