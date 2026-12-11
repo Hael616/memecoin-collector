@@ -232,6 +232,23 @@ positions, plus entry count, priced/complete windows, final/MFE/MAE returns,
 and how many exits happened before the window ended. Wallets are labeled
 `wallet_1`, `wallet_2`, … so addresses are never printed.
 
+## Positions and exits
+
+Reconstruct complete positions with FIFO sell allocation:
+
+```bash
+python -m app.analytics.positions
+python -m app.analytics.positions --json
+python -m app.analytics.positions --database data/memecoin_collector.db
+```
+
+Each buy starts a position; sells are allocated FIFO across open positions. The
+report shows tokens bought/sold/open, all-in cost basis, net proceeds, realized
+and unrealized PnL, holding duration, exit price/time, maximum multiple,
+time-to-peak, and max drawdown from the entry's observation window. Positions
+are labeled `closed`, `partial`, or `open`; sells without a matching buy are
+reported as unmatched tokens.
+
 ## Post-entry performance
 
 Report how each bought token moved after entry:
@@ -273,7 +290,8 @@ request.
 
 Tests cover transaction parsing, entry snapshots, on-chain curve decoding,
 observation scheduling, market-data lifecycle, PumpSwap pool state, post-entry
-performance, wallet performance, and the legacy-database migration.
+performance, wallet performance, positions, replay, and the legacy-database
+migration.
 
 ## Layout
 
