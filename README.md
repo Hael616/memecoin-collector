@@ -76,7 +76,9 @@ are used and the selected pool is still verified by decoding it on-chain.
 Mint decimals are read from the mint account and cached. USD values (`price`,
 `market_cap`, `liquidity`) are optional enrichment: when a SOL/USD rate is
 available they are derived from the SOL-denominated fields, otherwise they stay
-`null`. DexScreener and Bitquery are optional and never block collection.
+`null`. When a DEX layout is not decoded on-chain, the reverse conversion fills
+missing SOL values from labeled external USD data (`external_usd/sol`).
+DexScreener and Bitquery are optional and never block collection.
 
 ## Requirements
 
@@ -396,7 +398,9 @@ legacy-database migration.
 - Supports Pump.fun and Pump AMM (PumpSwap) trades only.
 - Graduated PumpSwap, Raydium AMM v4, and Raydium CPMM pools are decoded
   on-chain. Raydium CLMM, Meteora, and Orca layouts are not decoded yet; their
-  market data remains external enrichment.
+  market data comes from DexScreener/Bitquery and is converted from USD to SOL
+  when a SOL/USD price is available. Those values are labeled
+  `external_usd/sol` and never overwrite on-chain SOL values.
 - PumpSwap pools quoted in a non-SOL asset need an external quote/SOL rate:
   the quote asset's deepest WSOL pair is used, with a USD/SOL fallback. The
   pool price and reserves themselves remain on-chain.

@@ -24,8 +24,11 @@ class FakeOnChain:
 
 
 class FakeDexScreener:
+    def __init__(self, state: dict | None = None):
+        self.state = state
+
     async def get_state(self, mint, client):
-        return None
+        return self.state
 
 
 class FakeBitquery:
@@ -47,10 +50,11 @@ def make_layer(
     state: dict | None = None,
     *,
     quote_prices: FakeQuotePrices | None = None,
+    dexscreener_state: dict | None = None,
 ) -> MarketDataLayer:
     return MarketDataLayer(
         onchain=FakeOnChain(state),
-        dexscreener=FakeDexScreener(),
+        dexscreener=FakeDexScreener(dexscreener_state),
         bitquery=FakeBitquery(),
         quote_prices=quote_prices or FakeQuotePrices(),
     )
@@ -167,6 +171,77 @@ def test_non_wsol_pool_state_is_converted_to_sol():
             assert state["market_cap_sol"] == Decimal("1600000")
             assert state["sources"]["price_sol"] == "solana_pool+quote_sol"
             assert quote_prices.calls[0] == "quote-token"
+
+            await layer.stop_tracking("mint")
+
+    asyncio.run(scenario())
+
+
+def test_external_usd_values_fill_missing_sol_values_with_provenance():
+    async def scenario():
+        layer = make_layer(
+            None,
+            dexscreener_state={
+                "price": Decimal("0.00002"),
+                "market_cap": Decimal("20000"),
+                "liquidity": Decimal("4000"),
+                "liquidity_unit": "USD",
+                "sol_price_usd": Decimal("200"),
+                "source": "dexscreener",
+                "raw_reference": {"pair_address": "pair"},
+            },
+        )
+        async with httpx.AsyncClient() as client:
+            await layer.start_tracking("mint", client, [])
+            state = layer.get_current_state("mint")
+
+            assert state["price_sol"] == Decimal("0.0000001")
+            assert state["market_cap_sol"] == Decimal("100")
+            assert state["liquidity_sol"] == Decimal("20")
+            assert state["sources"]["price_sol"] == "external_usd/sol"
+            assert state["sources"]["market_cap_sol"] == "external_usd/sol"
+            assert state["sources"]["liquidity_sol"] == "external_usd/sol"
+            assert state["sources"]["price"] == "dexscreener"
+
+            await layer.stop_tracking("mint")
+
+    asyncio.run(scenario())
+
+
+def test_external_usd_does_not_overwrite_onchain_sol_values():
+    async def scenario():
+        layer = make_layer(
+            {
+                "price_sol": Decimal("0.5"),
+                "market_cap_sol": Decimal("1000"),
+                "liquidity_sol": Decimal("10"),
+                "source": "solana",
+            },
+            dexscreener_state={
+                "price": Decimal("999"),
+                "market_cap": Decimal("999999"),
+                "liquidity": Decimal("999"),
+                "liquidity_unit": "USD",
+                "sol_price_usd": Decimal("200"),
+                "source": "dexscreener",
+            },
+        )
+        async with httpx.AsyncClient() as client:
+            await layer.start_tracking("mint", client, [])
+            state = layer.get_current_state("mint")
+
+            # On-chain SOL values stay authoritative.
+            assert state["price_sol"] == Decimal("0.5")
+            assert state["market_cap_sol"] == Decimal("1000")
+            assert state["liquidity_sol"] == Decimal("10")
+            assert state["sources"]["price_sol"] == "solana"
+            assert state["sources"]["market_cap_sol"] == "solana"
+            assert state["sources"]["liquidity_sol"] == "solana"
+            # USD values are derived from the on-chain SOL values instead of
+            # trusting the external USD numbers.
+            assert state["price"] == Decimal("100")
+            assert state["market_cap"] == Decimal("200000")
+            assert state["liquidity"] == Decimal("2000")
 
             await layer.stop_tracking("mint")
 

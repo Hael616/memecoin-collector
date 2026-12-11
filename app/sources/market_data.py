@@ -388,7 +388,14 @@ class MarketDataLayer:
         if now - self._last_supplementary.get(mint, 0) >= refresh_after:
             supplementary = await self._get_supplementary_state(mint, client)
             if supplementary:
-                for field in ("price", "market_cap", "volume", "sol_price_usd"):
+                for field in (
+                    "price",
+                    "market_cap",
+                    "volume",
+                    "sol_price_usd",
+                    "liquidity",
+                    "liquidity_unit",
+                ):
                     if current.get(field) is None and supplementary.get(field) is not None:
                         current[field] = supplementary[field]
                 current["supplementary"] = supplementary.get("raw_reference")
@@ -446,13 +453,10 @@ class MarketDataLayer:
                     sources["market_cap_sol"] = "solana_pool+quote_sol"
 
         if current.get("sol_price_usd") is not None:
-            if current.get("price") is None and current.get("price_sol") is not None:
+            if current.get("price_sol") is not None:
                 current["price"] = current["price_sol"] * current["sol_price_usd"]
                 current.setdefault("sources", {})["price"] = "solana_derived"
-            if (
-                current.get("market_cap") is None
-                and current.get("market_cap_sol") is not None
-            ):
+            if current.get("market_cap_sol") is not None:
                 current["market_cap"] = (
                     current["market_cap_sol"] * current["sol_price_usd"]
                 )
@@ -467,6 +471,37 @@ class MarketDataLayer:
             else:
                 current["liquidity"] = current["liquidity_sol"]
                 current["liquidity_unit"] = "SOL"
+
+        # External fallback: when no on-chain SOL value exists (for example a
+        # DEX pool layout we do not decode yet), convert a labeled USD value
+        # back to SOL using the SOL/USD price. This never overwrites an
+        # on-chain SOL value; it only fills a missing one.
+        sol_price_usd = current.get("sol_price_usd")
+        if sol_price_usd is not None and sol_price_usd > 0:
+            sources = current.setdefault("sources", {})
+            if (
+                current.get("price_sol") is None
+                and current.get("price") is not None
+            ):
+                current["price_sol"] = current["price"] / sol_price_usd
+                sources["price_sol"] = "external_usd/sol"
+            if (
+                current.get("market_cap_sol") is None
+                and current.get("market_cap") is not None
+            ):
+                current["market_cap_sol"] = (
+                    current["market_cap"] / sol_price_usd
+                )
+                sources["market_cap_sol"] = "external_usd/sol"
+            if (
+                current.get("liquidity_sol") is None
+                and current.get("liquidity") is not None
+                and current.get("liquidity_unit") == "USD"
+            ):
+                current["liquidity_sol"] = (
+                    current["liquidity"] / sol_price_usd
+                )
+                sources["liquidity_sol"] = "external_usd/sol"
 
         current["market_data_time"] = datetime.now(timezone.utc)
 
