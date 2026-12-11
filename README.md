@@ -351,6 +351,30 @@ Complete and truncated windows are reported separately, and each entry shows
 when the wallet exited, so holding-period returns are not confused with
 full-window token behavior.
 
+## Strategy backtest
+
+Replay a fixed copy-entry strategy over stored entries and checkpoints:
+
+```bash
+python -m app.strategy.backtest
+python -m app.strategy.backtest --json
+python -m app.strategy.backtest --database data/memecoin_collector.db
+python -m app.strategy.backtest --take-profit 50 --stop-loss 25 --max-holding 180
+```
+
+The simulation enters at the wallet's recorded pre-fee fill, applies entry and
+exit slippage, charges protocol and network fees, and exits at the first
+checkpoint that hits take-profit, stop-loss, or the holding limit. Trades with
+no trigger by the last checkpoint are marked `open` and valued at that
+checkpoint; entries with no SOL basis or no priced checkpoints are counted as
+skipped, never guessed. The report shows realized/unrealized PnL, ROI on
+deployed capital, win rate, profit factor, mean/median return, max drawdown,
+holding time, and exit-reason counts.
+
+Optional filters narrow the population by entry market cap, entry liquidity, or
+graduation state (`--require-graduated yes|no`). The backtest is read-only: it
+never writes to the collector database and never queries the chain.
+
 ## Tests
 
 Install the development tooling and run the suite:
@@ -387,7 +411,8 @@ legacy-database migration.
 | `app/snapshots/` | Entry snapshot construction |
 | `app/database/` | SQLite connection, repositories, wallet registry, replay, reset, and watch tools |
 | `app/models/` | Dataclasses for trades, tokens, wallets, and snapshots |
-| `app/analytics/` | All-in wallet trading performance and reporting CLI |
+| `app/analytics/` | All-in wallet trading performance, intelligence, and reporting CLI |
+| `app/strategy/` | Deterministic backtesting over stored entries and observations |
 | `tests/` | Parser, snapshot, observation, market-data, and analytics tests |
 
 ## Current limitations
@@ -395,7 +420,9 @@ legacy-database migration.
 - Watches one or more wallets from a comma-separated list.
 - One trade row is stored per signature. If two watched wallets trade the same
   transaction, it is attributed to the first matching wallet.
-- Supports Pump.fun and Pump AMM (PumpSwap) trades only.
+- Supports Pump.fun, PumpSwap, Raydium AMM v4, and Raydium CPMM trade
+  detection. Trades on other venues are not detected as trades, though their
+  market data may still be enriched externally.
 - Graduated PumpSwap, Raydium AMM v4, and Raydium CPMM pools are decoded
   on-chain. Raydium CLMM, Meteora, and Orca layouts are not decoded yet; their
   market data comes from DexScreener/Bitquery and is converted from USD to SOL
