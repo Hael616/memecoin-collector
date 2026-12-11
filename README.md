@@ -284,6 +284,32 @@ positions, plus entry count, priced/complete windows, final/MFE/MAE returns,
 and how many exits happened before the window ended. Wallets are labeled
 `wallet_1`, `wallet_2`, … so addresses are never printed.
 
+## Wallet intelligence
+
+Report behavioral aggregates for every configured wallet:
+
+```bash
+python -m app.analytics.intelligence
+python -m app.analytics.intelligence --json
+python -m app.analytics.intelligence --database data/memecoin_collector.db
+python -m app.analytics.intelligence --wallet <address>
+```
+
+Each report covers:
+
+- **Consistency**: win rate, profit factor, mean/median/standard deviation and
+  coefficient of variation of realized returns, best/worst round trip, maximum
+  consecutive losses, and realized/max multiples.
+- **Holding and exit timing**: mean/median holding duration and time to peak.
+- **Detection latency**: block-to-WSS, WSS-to-RPC, retrieval, parser, and
+  detection percentiles. Backfilled signatures are marked with
+  `ingest_mode=backfill` and excluded from WSS/block latency because their
+  receipt time is the backfill time, not the original broadcast.
+- **Preferred entry ranges**: entry counts and post-entry outcomes bucketed by
+  entry market cap and liquidity in SOL.
+- **Graduation behavior**: outcomes split by whether the token graduated within
+  the observed window, plus entries whose graduation state was not observed.
+
 ## Positions and exits
 
 Reconstruct complete positions with FIFO sell allocation:
@@ -316,6 +342,8 @@ Returns are measured from the wallet's all-in entry price
 worst excursion (MFE/MAE), time to peak, max drawdown, checkpoint coverage,
 and per-horizon averages. Entries with no observation window (for example a
 historical backfill) are listed as not observed instead of being scored.
+Stale backfills are also recorded in the `observations` table with a
+`skipped:stale_entry` status, so the decision to skip them is auditable.
 Non-WSOL AMM pools have no SOL checkpoint price and are counted as unpriced.
 Complete and truncated windows are reported separately, and each entry shows
 when the wallet exited, so holding-period returns are not confused with

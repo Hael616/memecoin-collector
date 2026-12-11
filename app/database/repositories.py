@@ -336,6 +336,48 @@ class TradeRepository:
                 ("complete", signature),
             )
 
+    def skip_observation(self, signature: str, *, reason: str) -> None:
+        """Record that an observation window was deliberately not started.
+
+        Backfilled entries older than the observation window must not be
+        observed retroactively. Persisting the skip keeps that decision
+        auditable instead of leaving only a log line.
+        """
+        now = datetime.now(timezone.utc)
+        with get_connection(self.database_path) as connection:
+            connection.execute(
+                """
+                INSERT INTO observations (signature, started_at, ends_at, status)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(signature) DO UPDATE SET status = excluded.status
+                """,
+                (
+                    signature,
+                    now.isoformat(),
+                    now.isoformat(),
+                    f"skipped:{reason}",
+                ),
+            )
+
+    def get_observation_status_counts(
+        self, wallet: str | None = None
+    ) -> dict[str, int]:
+        """Count observation lifecycle states, optionally for one wallet."""
+        query = """
+            SELECT o.status, COUNT(*) AS count
+            FROM observations o
+            JOIN entry_snapshots e
+              ON e.transaction_signature = o.signature
+        """
+        parameters: tuple[str, ...] = ()
+        if wallet is not None:
+            query += " WHERE e.wallet_address = ?"
+            parameters = (wallet,)
+        query += " GROUP BY o.status"
+        with get_connection(self.database_path) as connection:
+            rows = connection.execute(query, parameters).fetchall()
+        return {row["status"]: row["count"] for row in rows}
+
     def get_activity_in_window(
         self,
         mint: str,
@@ -971,10 +1013,11 @@ class TradeRepository:
             FROM observations o
             JOIN entry_snapshots e
               ON e.transaction_signature = o.signature
+            WHERE o.status NOT LIKE 'skipped:%'
         """
         parameters: tuple[str, ...] = ()
         if wallet is not None:
-            query += " WHERE e.wallet_address = ?"
+            query += " AND e.wallet_address = ?"
             parameters = (wallet,)
         with get_connection(self.database_path) as connection:
             rows = connection.execute(query, parameters).fetchall()

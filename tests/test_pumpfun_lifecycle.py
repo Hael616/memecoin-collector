@@ -111,6 +111,7 @@ async def run_process(
     market_data=None,
     observation_tasks=None,
     active_observations=None,
+    ingest_mode="wss",
 ):
     transaction = transaction or make_transaction()
     repository = repository or FakeRepository()
@@ -142,6 +143,7 @@ async def run_process(
         active_observations=active_observations,
         rpc_slots=asyncio.Semaphore(1),
         wallet_addresses=("wallet",),
+        ingest_mode=ingest_mode,
     )
     return result, repository, market_data, observation_tasks, active_observations
 
@@ -285,6 +287,8 @@ def test_process_signature_buy_saves_trade_and_entry(monkeypatch):
         assert latency["parsed_at"] is not None
         assert latency["detected_at"] is not None
         assert latency["signature_to_retrieval_ms"] is not None
+        assert latency["ingest_mode"] == "wss"
+        assert latency["block_to_wss_ms"] == 1000.0
         assert runtime.started == [
             ("mint", ["account-a", "account-b"], "pool")
         ]
@@ -293,6 +297,32 @@ def test_process_signature_buy_saves_trade_and_entry(monkeypatch):
 
         await cancel_observations(active)
         assert runtime.stopped == ["mint"]
+
+    asyncio.run(scenario())
+
+
+def test_backfill_ingest_mode_omits_live_wss_latency(monkeypatch):
+    async def fake_observe(entry, repository, collect_state):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(pumpfun, "observe_entry", fake_observe)
+    summary = make_summary()
+    market_data = FakeMarketData(state={"token_total_supply_ui": Decimal("1000")})
+
+    async def scenario():
+        result, repository, _runtime, _tasks, active = await run_process(
+            monkeypatch,
+            summary=summary,
+            market_data=market_data,
+            ingest_mode="backfill",
+        )
+        assert result is True
+        latency = repository.trades[0].latency_ms
+        assert latency["ingest_mode"] == "backfill"
+        assert latency["block_to_wss_ms"] is None
+        assert latency["wss_to_rpc_ms"] is None
+        assert latency["retrieval_ms"] is not None
+        await cancel_observations(active)
 
     asyncio.run(scenario())
 

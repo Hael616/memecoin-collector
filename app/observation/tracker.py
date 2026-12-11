@@ -57,6 +57,9 @@ async def observe_entry(
     # post-entry state, so refuse to start rather than persist fake data.
     age_seconds = clock().timestamp() - entry_timestamp
     if age_seconds > intervals[-1] + STALE_ENTRY_GRACE_SECONDS:
+        repository.skip_observation(
+            entry_snapshot.transaction_signature, reason="stale_entry"
+        )
         print(
             "[OBSERVATION] Skipping stale entry "
             f"mint={entry_snapshot.token_mint} "

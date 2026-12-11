@@ -89,6 +89,7 @@ async def process_signature(
     active_observations: dict[str, set[asyncio.Task]],
     rpc_slots: asyncio.Semaphore,
     wallet_addresses: Sequence[str] | None = None,
+    ingest_mode: str = "wss",
 ) -> bool:
     signature_received_at = (
         datetime.fromtimestamp(received_wall_time, tz=timezone.utc)
@@ -147,12 +148,17 @@ async def process_signature(
     detected_at = datetime.now(timezone.utc)
     block_time = transaction.get("blockTime")
     latency_ms = {
+        "ingest_mode": ingest_mode,
         "block_to_wss_ms": (
             round((received_wall_time - block_time) * 1000, 2)
-            if block_time is not None
+            if ingest_mode == "wss" and block_time is not None
             else None
         ),
-        "wss_to_rpc_ms": round((rpc_finished - received_monotonic) * 1000, 2),
+        "wss_to_rpc_ms": (
+            round((rpc_finished - received_monotonic) * 1000, 2)
+            if ingest_mode == "wss"
+            else None
+        ),
         "rpc_to_parser_ms": round((parser_finished - rpc_finished) * 1000, 2),
         "retrieval_ms": round(
             (retrieval_completed_at - retrieval_started_at).total_seconds()
@@ -463,6 +469,7 @@ async def backfill_cycle(
                     active_observations=active_observations,
                     rpc_slots=rpc_slots,
                     wallet_addresses=(wallet_address,),
+                    ingest_mode="backfill",
                 )
             )
             transaction_tasks.add(task)

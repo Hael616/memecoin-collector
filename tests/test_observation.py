@@ -217,12 +217,12 @@ def test_stale_backfilled_entry_does_not_create_observations(tmp_path: Path):
 
     with get_connection(str(tmp_path / "collector.db")) as connection:
         observations = connection.execute(
-            "SELECT COUNT(*) FROM observations"
-        ).fetchone()[0]
+            "SELECT status FROM observations"
+        ).fetchall()
         snapshots = connection.execute(
             "SELECT COUNT(*) FROM observation_snapshots"
         ).fetchone()[0]
 
-    assert observations == 0
+    assert [row["status"] for row in observations] == ["skipped:stale_entry"]
     assert snapshots == 0
     assert calls == 0
