@@ -6,6 +6,7 @@ from app.database.connection import get_connection
 from app.database.repositories import TradeRepository
 from app.models.entry_snapshot import EntrySnapshot
 from app.models.trade import Trade
+from app.observability import reset_metrics, set_wallet_labels, snapshot
 from app.observation.tracker import observe_entry
 
 
@@ -154,7 +155,9 @@ def test_observation_without_transaction_time_does_not_start(tmp_path: Path):
     assert calls == 0
 
 
-def test_late_checkpoint_is_skipped(tmp_path: Path):
+def test_late_checkpoint_is_skipped(tmp_path: Path, caplog):
+    reset_metrics()
+    set_wallet_labels(("wallet",))
     repository = TradeRepository(str(tmp_path / "collector.db"))
     entry = make_entry(repository)
     current = [entry.transaction_time]
@@ -168,16 +171,17 @@ def test_late_checkpoint_is_skipped(tmp_path: Path):
     async def collect_state(_entry):
         return {"price": "1.25", "source": "test"}
 
-    asyncio.run(
-        observe_entry(
-            entry,
-            repository,
-            collect_state,
-            intervals=(10, 20),
-            sleep=fake_sleep,
-            clock=lambda: current[0],
+    with caplog.at_level("WARNING"):
+        asyncio.run(
+            observe_entry(
+                entry,
+                repository,
+                collect_state,
+                intervals=(10, 20),
+                sleep=fake_sleep,
+                clock=lambda: current[0],
+            )
         )
-    )
 
     with get_connection(str(tmp_path / "collector.db")) as connection:
         rows = connection.execute(
@@ -186,9 +190,24 @@ def test_late_checkpoint_is_skipped(tmp_path: Path):
         ).fetchall()
 
     assert [row[0] for row in rows] == [20]
+    record = next(
+        item
+        for item in caplog.records
+        if getattr(item, "event", None) == "checkpoint_skipped"
+    )
+    assert record.fields["wallet"] == "wallet_1"
+    assert record.fields["mint"] == "mint"
+    assert record.fields["signature"] == "observation-trade"
+    assert record.fields["reason"] == "late_checkpoint"
+    assert record.fields["elapsed_seconds"] == 10
+    assert snapshot()["checkpoints_skipped{reason=late_checkpoint}"] == 1
 
 
-def test_stale_backfilled_entry_does_not_create_observations(tmp_path: Path):
+def test_stale_backfilled_entry_does_not_create_observations(
+    tmp_path: Path, caplog
+):
+    reset_metrics()
+    set_wallet_labels(("wallet",))
     repository = TradeRepository(str(tmp_path / "collector.db"))
     entry = make_entry(repository)
     calls = 0
@@ -204,16 +223,17 @@ def test_stale_backfilled_entry_does_not_create_observations(tmp_path: Path):
     # Two hours after the entry: every checkpoint window has already elapsed.
     observed_later = entry.transaction_time + timedelta(hours=2)
 
-    asyncio.run(
-        observe_entry(
-            entry,
-            repository,
-            collect_state,
-            intervals=(10, 20, 30),
-            sleep=fake_sleep,
-            clock=lambda: observed_later,
+    with caplog.at_level("WARNING"):
+        asyncio.run(
+            observe_entry(
+                entry,
+                repository,
+                collect_state,
+                intervals=(10, 20, 30),
+                sleep=fake_sleep,
+                clock=lambda: observed_later,
+            )
         )
-    )
 
     with get_connection(str(tmp_path / "collector.db")) as connection:
         observations = connection.execute(
@@ -226,3 +246,13 @@ def test_stale_backfilled_entry_does_not_create_observations(tmp_path: Path):
     assert [row["status"] for row in observations] == ["skipped:stale_entry"]
     assert snapshots == 0
     assert calls == 0
+    record = next(
+        item
+        for item in caplog.records
+        if getattr(item, "event", None) == "observation_skipped"
+        and item.fields["reason"] == "stale_entry"
+    )
+    assert record.fields["wallet"] == "wallet_1"
+    assert record.fields["mint"] == "mint"
+    assert record.fields["signature"] == "observation-trade"
+    assert snapshot()["observations_skipped{reason=stale_entry}"] == 1

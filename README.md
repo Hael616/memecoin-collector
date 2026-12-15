@@ -129,6 +129,10 @@ SIGNATURE_BACKFILL_LIMIT=5
 SIGNATURE_BACKFILL_MAX_PER_CYCLE=10
 ```
 
+Structured logs and periodic metric summaries are configured with `LOG_LEVEL`,
+`LOG_FORMAT`, and `METRICS_SUMMARY_SECONDS`; see
+[docs/configuration.md](docs/configuration.md#logging-and-metrics).
+
 ## Data model
 
 | Table | Holds |
@@ -167,7 +171,6 @@ migrated on open.
   external USD converted to SOL and labeled `external_usd/sol`.
 - Backfill is budgeted globally and yields to RPC rate limits, so historical
   catch-up can lag behind live traffic.
-- Logging is `print`-based; there is no structured logging or metrics yet.
 
 ## Docs
 

@@ -3,6 +3,9 @@ import asyncio
 import httpx
 
 from app.config import RPC_RATE_LIMIT_COOLDOWN_SECONDS, SOLANA_RPC_URL
+from app.observability import get_logger, increment, wallet_label
+
+log = get_logger(__name__)
 
 _rpc_cooldown_until = 0.0
 _rpc_429_reported = False
@@ -50,27 +53,60 @@ async def get_transaction(signature: str, client: httpx.AsyncClient):
         response.raise_for_status()
         data = response.json()
         if data.get("error") is not None:
-            print(
-                f"RPC error fetching transaction {signature}: "
-                f"{str(data['error'])[:200]}"
+            increment("rpc_errors", stage="get_transaction", reason="rpc_error")
+            log.warning(
+                "rpc_error",
+                signature=signature,
+                stage="get_transaction",
+                reason="rpc_error",
+                error=str(data["error"])[:200],
             )
             return None
         return data.get("result")
     except httpx.TimeoutException:
-        print(f"RPC timeout fetching transaction {signature}")
+        increment("rpc_errors", stage="get_transaction", reason="timeout")
+        log.warning(
+            "rpc_error",
+            signature=signature,
+            stage="get_transaction",
+            reason="timeout",
+        )
         return None
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 429:
             _set_rpc_cooldown()
             global _rpc_429_reported
+            increment(
+                "rate_limit_cooldowns",
+                stage="get_transaction",
+            )
             if not _rpc_429_reported:
-                print("Solana RPC rate-limited; pausing RPC requests")
+                log.warning(
+                    "rpc_rate_limited",
+                    stage="get_transaction",
+                    reason="rate_limited",
+                    cooldown_seconds=RPC_RATE_LIMIT_COOLDOWN_SECONDS,
+                )
                 _rpc_429_reported = True
         else:
-            print(f"RPC HTTP error fetching transaction {signature}: {exc}")
+            increment("rpc_errors", stage="get_transaction", reason="http_error")
+            log.warning(
+                "rpc_error",
+                signature=signature,
+                stage="get_transaction",
+                reason="http_error",
+                error=str(exc),
+            )
         return None
     except httpx.HTTPError as exc:
-        print(f"RPC request error fetching transaction {signature}: {exc}")
+        increment("rpc_errors", stage="get_transaction", reason="request_error")
+        log.warning(
+            "rpc_error",
+            signature=signature,
+            stage="get_transaction",
+            reason="request_error",
+            error=str(exc),
+        )
         return None
 
 
@@ -95,6 +131,7 @@ async def get_transaction_with_retries(
         if rpc_cooldown_remaining() > 0:
             return None, attempt + 1
         if attempt < attempts - 1:
+            increment("rpc_retries")
             await asyncio.sleep(min(2**attempt, 16))
     return None, attempts
 
@@ -123,10 +160,42 @@ async def get_recent_signatures(
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 429:
             _set_rpc_cooldown()
-            print("RPC signature backfill rate-limited; pausing backfill")
+            increment(
+                "rate_limit_cooldowns",
+                stage="get_recent_signatures",
+            )
+            log.warning(
+                "rpc_rate_limited",
+                wallet=wallet_label(wallet_address),
+                stage="get_recent_signatures",
+                reason="rate_limited",
+                cooldown_seconds=RPC_RATE_LIMIT_COOLDOWN_SECONDS,
+            )
         else:
-            print(f"RPC error fetching recent wallet signatures: {exc}")
+            increment(
+                "rpc_errors",
+                stage="get_recent_signatures",
+                reason="http_error",
+            )
+            log.warning(
+                "rpc_error",
+                wallet=wallet_label(wallet_address),
+                stage="get_recent_signatures",
+                reason="http_error",
+                error=str(exc),
+            )
         return []
     except (httpx.TimeoutException, httpx.HTTPError) as exc:
-        print(f"RPC error fetching recent wallet signatures: {exc}")
+        increment(
+            "rpc_errors",
+            stage="get_recent_signatures",
+            reason="request_error",
+        )
+        log.warning(
+            "rpc_error",
+            wallet=wallet_label(wallet_address),
+            stage="get_recent_signatures",
+            reason="request_error",
+            error=str(exc),
+        )
         return []

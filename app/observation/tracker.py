@@ -8,6 +8,9 @@ from app.database.repositories import TradeRepository
 from app.models.entry_snapshot import EntrySnapshot
 from app.models.observation import ObservationSnapshot
 from app.models.trade import Trade
+from app.observability import get_logger, increment, wallet_label
+
+log = get_logger(__name__)
 
 StateCollector = Callable[[EntrySnapshot], Awaitable[dict[str, Any]]]
 
@@ -39,9 +42,13 @@ async def observe_entry(
     # Use transaction_time (blockTime) as the anchor, not observed_at
     # This ensures activity windows include the entry trade itself
     if entry_snapshot.transaction_time is None:
-        print(
-            "[OBSERVATION] Cannot start observation: "
-            "entry_snapshot.transaction_time is None"
+        increment("observations_skipped", reason="missing_transaction_time")
+        log.warning(
+            "observation_skipped",
+            wallet=wallet_label(entry_snapshot.wallet_address),
+            mint=entry_snapshot.token_mint,
+            signature=entry_snapshot.transaction_signature,
+            reason="missing_transaction_time",
         )
         return
 
@@ -60,11 +67,15 @@ async def observe_entry(
         repository.skip_observation(
             entry_snapshot.entry_key, reason="stale_entry"
         )
-        print(
-            "[OBSERVATION] Skipping stale entry "
-            f"mint={entry_snapshot.token_mint} "
-            f"signature={entry_snapshot.transaction_signature} "
-            f"age={age_seconds:.0f}s window={intervals[-1]}s"
+        increment("observations_skipped", reason="stale_entry")
+        log.warning(
+            "observation_skipped",
+            wallet=wallet_label(entry_snapshot.wallet_address),
+            mint=entry_snapshot.token_mint,
+            signature=entry_snapshot.transaction_signature,
+            reason="stale_entry",
+            age_seconds=round(age_seconds),
+            window_seconds=intervals[-1],
         )
         return
 
@@ -80,6 +91,7 @@ async def observe_entry(
         ),
         intervals[-1],
     )
+    increment("observations_started")
 
     try:
         previous_timestamp: float | None = None
@@ -98,11 +110,15 @@ async def observe_entry(
             actual_time = clock()
             lateness = (actual_time - target_time).total_seconds()
             if lateness > MAX_CHECKPOINT_LATENESS_SECONDS:
-                print(
-                    "[OBSERVATION] Skipping late checkpoint "
-                    f"mint={entry_snapshot.token_mint} "
-                    f"elapsed={elapsed_seconds}s "
-                    f"lateness={lateness:.1f}s"
+                increment("checkpoints_skipped", reason="late_checkpoint")
+                log.warning(
+                    "checkpoint_skipped",
+                    wallet=wallet_label(entry_snapshot.wallet_address),
+                    mint=entry_snapshot.token_mint,
+                    signature=entry_snapshot.transaction_signature,
+                    reason="late_checkpoint",
+                    elapsed_seconds=elapsed_seconds,
+                    lateness_seconds=round(lateness, 3),
                 )
                 continue
             try:
@@ -194,18 +210,21 @@ async def observe_entry(
                 )
             )
             if saved:
-                print(
-                    "[OBSERVATION] "
-                    f"mint={entry_snapshot.token_mint} "
-                    f"elapsed={elapsed_seconds}s "
-                    f"target={target_time.isoformat()} "
-                    f"actual={actual_time.isoformat()} "
-                    f"source={state.get('source', 'unknown')} "
-                    f"price={state.get('price')} "
-                    f"buy_vol={activity.get('buy_volume')} "
-                    f"sell_vol={activity.get('sell_volume')} "
-                    f"interval_buy_vol={interval_activity.get('buy_volume')} "
-                    f"interval_sell_vol={interval_activity.get('sell_volume')}"
+                increment("checkpoints_observed")
+                log.info(
+                    "checkpoint",
+                    wallet=wallet_label(entry_snapshot.wallet_address),
+                    mint=entry_snapshot.token_mint,
+                    signature=entry_snapshot.transaction_signature,
+                    elapsed_seconds=elapsed_seconds,
+                    target=target_time.isoformat(),
+                    actual=actual_time.isoformat(),
+                    source=state.get("source", "unknown"),
+                    price=state.get("price"),
+                    buy_volume=activity.get("buy_volume"),
+                    sell_volume=activity.get("sell_volume"),
+                    interval_buy_volume=interval_activity.get("buy_volume"),
+                    interval_sell_volume=interval_activity.get("sell_volume"),
                 )
             previous_timestamp = current_timestamp
     finally:

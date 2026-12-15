@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.observability import reset_metrics, set_wallet_labels, snapshot
 from app.sources import pumpfun
 
 
@@ -424,7 +425,11 @@ def test_process_signature_applies_virtual_quote_reserves(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_process_signature_skips_trade_without_sol_settlement(monkeypatch):
+def test_process_signature_skips_trade_without_sol_settlement(
+    monkeypatch, caplog
+):
+    reset_metrics()
+    set_wallet_labels(("wallet",))
     summary = make_summary(gross_sol=0.0, net_sol=0.0)
 
     async def scenario():
@@ -434,7 +439,19 @@ def test_process_signature_skips_trade_without_sol_settlement(monkeypatch):
         assert result is True
         assert repository.trades == []
 
-    asyncio.run(scenario())
+    with caplog.at_level("WARNING"):
+        asyncio.run(scenario())
+
+    record = next(
+        item
+        for item in caplog.records
+        if getattr(item, "event", None) == "trade_skipped"
+    )
+    assert record.fields["wallet"] == "wallet_1"
+    assert record.fields["mint"] == "mint"
+    assert record.fields["signature"] == "sig"
+    assert record.fields["reason"] == "no_sol_settlement"
+    assert snapshot()["trades_skipped{reason=no_sol_settlement}"] == 1
 
 
 def test_process_signature_sell_delegates_to_sell_handler(monkeypatch):

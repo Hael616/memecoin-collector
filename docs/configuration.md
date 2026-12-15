@@ -25,6 +25,9 @@ All settings are environment variables read through `app/config.py`;
 | `SUPPLEMENTARY_MISSING_RETRY_SECONDS` | `5` | Retry interval when enrichment fields are missing |
 | `BITQUERY_GRAPHQL_URL` | `https://streaming.bitquery.io/graphql` | Bitquery endpoint |
 | `BITQUERY_API_KEY` | none | Optional Bitquery API key |
+| `LOG_LEVEL` | `INFO` | Minimum log level |
+| `LOG_FORMAT` | `text` | `text` (`event key=value`) or `json` |
+| `METRICS_SUMMARY_SECONDS` | `60` | Periodic counter summary; `0` disables |
 
 ## Observation window
 
@@ -87,6 +90,21 @@ Trade `latency_json` also records derived durations and `ingest_mode`
 (`wss` or `backfill`). Backfilled signatures are excluded from live block/WSS
 latency because their receipt time is the backfill time, not the original
 broadcast.
+
+## Logging and metrics
+
+Operational code emits structured logs. `LOG_FORMAT=text` prints
+`timestamp LEVEL logger event key=value...`; `LOG_FORMAT=json` emits one JSON
+object per line with `ts`, `level`, `logger`, `event`, and `fields`.
+
+Warnings for skipped observations and checkpoints include the wallet label,
+mint, signature, and reason. Wallet addresses are mapped to labels and are not
+printed.
+
+Process-local counters are summarized every `METRICS_SUMMARY_SECONDS` as a
+`metrics_summary` event. Set it to `0` to disable the summary. Counters cover
+received signatures, parsed/skipped trades, observed/skipped checkpoints, RPC
+retries, RPC errors, rate-limit cooldowns, and failed transaction tasks.
 
 ## Fomo wallet import
 

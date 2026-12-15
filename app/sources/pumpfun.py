@@ -13,6 +13,7 @@ import websockets
 from app.config import (
     DATABASE_PATH,
     FAILED_SIGNATURE_RETRY_SECONDS,
+    METRICS_SUMMARY_SECONDS,
     OBSERVE_AFTER_SELL,
     SIGNATURE_BACKFILL_LIMIT,
     SIGNATURE_BACKFILL_MAX_PER_CYCLE,
@@ -29,6 +30,14 @@ from app.detection.amm_parser import (
 )
 from app.detection.sol_parser import PARSER_VERSION, get_trade_summary
 from app.models.trade import Trade
+from app.observability import (
+    configure_logging,
+    get_logger,
+    increment,
+    metrics_reporter,
+    set_wallet_labels,
+    wallet_label,
+)
 from app.observation.tracker import observe_entry
 from app.snapshots.entry_snapshot import create_entry_snapshot
 from app.sources.market_data import MarketDataLayer
@@ -37,6 +46,8 @@ from app.sources.solana import (
     get_transaction_with_retries,
     rpc_cooldown_remaining,
 )
+
+log = get_logger(__name__)
 
 
 def format_timestamp(timestamp: int | None) -> str:
@@ -94,11 +105,20 @@ async def _record_trade_summary(
     """Persist one wallet's trade and start its entry observation."""
     trade = Trade.from_summary(summary, latency_ms=latency_ms)
     repository.save_trade(trade)
-    print(
-        f"[TRADE] {trade.side} mint={trade.mint} sol={trade.sol_amount} "
-        f"gross={trade.gross_sol} fee={trade.fee_sol} net={trade.net_sol} "
-        f"tx_fee={trade.tx_fee_sol} tokens={trade.token_amount} "
-        f"sig={trade.signature}"
+    increment("trades_parsed", side=trade.side)
+    log.info(
+        "trade",
+        wallet=wallet_label(trade.wallet),
+        mint=trade.mint,
+        signature=trade.signature,
+        side=trade.side,
+        sol=trade.sol_amount,
+        gross=trade.gross_sol,
+        fee=trade.fee_sol,
+        net=trade.net_sol,
+        tx_fee=trade.tx_fee_sol,
+        tokens=trade.token_amount,
+        ingest_mode=latency_ms.get("ingest_mode"),
     )
     entry_snapshot = None
     if trade.side == "buy":
@@ -183,14 +203,18 @@ async def _record_trade_summary(
                 timing=timing,
             )
             repository.save_entry_snapshot(entry_snapshot)
-            print(
-                f"[ENTRY] mint={trade.mint} "
-                f"token_price_sol={entry_snapshot.token_price_sol_at_entry} "
-                f"gross_price_sol={entry_snapshot.token_price_sol_at_entry_gross} "
-                f"fee_sol={entry_snapshot.fee_sol} "
-                f"curve_price_sol={entry_state.get('price_sol')} "
-                f"market_cap_sol={entry_snapshot.market_cap_sol_at_entry} "
-                f"liquidity_sol={entry_snapshot.liquidity_sol_at_entry}"
+            increment("entries_saved")
+            log.info(
+                "entry",
+                wallet=wallet_label(trade.wallet),
+                mint=trade.mint,
+                signature=trade.signature,
+                token_price_sol=entry_snapshot.token_price_sol_at_entry,
+                gross_price_sol=entry_snapshot.token_price_sol_at_entry_gross,
+                fee_sol=entry_snapshot.fee_sol,
+                curve_price_sol=entry_state.get("price_sol"),
+                market_cap_sol=entry_snapshot.market_cap_sol_at_entry,
+                liquidity_sol=entry_snapshot.liquidity_sol_at_entry,
             )
         except Exception:
             await market_data.stop_tracking(trade.mint)
@@ -248,9 +272,12 @@ async def process_signature(
             signature, http_client
         )
     if transaction is None:
-        print(
-            f"Unable to fetch transaction {signature} after {attempts} attempts; "
-            "it will not be classified"
+        increment("rpc_fetch_failed")
+        log.warning(
+            "transaction_fetch_failed",
+            signature=signature,
+            attempts=attempts,
+            reason="transaction_unavailable",
         )
         return False
 
@@ -265,32 +292,52 @@ async def process_signature(
         else ((WALLET_ADDRESS,) if WALLET_ADDRESS else ())
     )
     summaries: list[dict[str, Any]] = []
+    candidates_without_mint = 0
     for wallet_address in wallets:
         candidate = get_trade_summary(
             transaction,
             wallet_address,
             signature=signature,
         )
-        if candidate is not None and candidate.get("mint"):
+        if candidate is None:
+            continue
+        if candidate.get("mint"):
             summaries.append(candidate)
+        else:
+            candidates_without_mint += 1
     parser_finished = time.monotonic()
     parsed_at = datetime.now(timezone.utc)
     repository.mark_signature_seen(signature, wallets)
+    if candidates_without_mint:
+        increment("trades_skipped", reason="no_mint")
+        log.warning(
+            "trade_skipped",
+            signature=signature,
+            reason="no_mint",
+            count=candidates_without_mint,
+        )
     if not summaries:
         return True
 
-    settled = [
-        summary
-        for summary in summaries
-        if not (
+    settled: list[dict[str, Any]] = []
+    for summary in summaries:
+        if (
             summary.get("gross_sol") is not None
             and summary.get("net_sol") is not None
             and summary["gross_sol"] <= 0
             and summary["net_sol"] <= 0
-        )
-    ]
+        ):
+            increment("trades_skipped", reason="no_sol_settlement")
+            log.warning(
+                "trade_skipped",
+                wallet=wallet_label(summary["wallet"]),
+                mint=summary.get("mint"),
+                signature=signature,
+                reason="no_sol_settlement",
+            )
+        else:
+            settled.append(summary)
     if not settled:
-        print(f"Skipping trade {signature}: no SOL settlement detected")
         return True
 
     detected_at = datetime.now(timezone.utc)
@@ -378,7 +425,11 @@ async def handle_sell_observation(
     tasks = active_observations.get(mint, set())
     if observe_after_sell:
         if tasks:
-            print(f"Observation continues after sell for mint {mint}")
+            log.info(
+                "observation_continues",
+                mint=mint,
+                reason="observe_after_sell",
+            )
         return
 
     active_observations.pop(mint, None)
@@ -386,7 +437,11 @@ async def handle_sell_observation(
         task.cancel()
     await market_data.stop_tracking(mint)
     if tasks:
-        print(f"Stopped observation for sold mint {mint}")
+        log.info(
+            "observation_stopped",
+            mint=mint,
+            reason="sold",
+        )
 
 
 def release_observation(
@@ -423,7 +478,13 @@ def release_signature(
     except asyncio.CancelledError:
         resolved = False
     except Exception as error:
-        print(f"Transaction task failed for {signature}: {error}")
+        increment("transaction_tasks_failed")
+        log.error(
+            "transaction_task_failed",
+            signature=signature,
+            reason="task_error",
+            error=str(error),
+        )
         resolved = False
     if not resolved:
         retry_after = FAILED_SIGNATURE_RETRY_SECONDS
@@ -490,6 +551,7 @@ async def backfill_cycle(
             ):
                 continue
             scheduled_signatures.add(signature)
+            increment("signatures_received", source="backfill")
             task = asyncio.create_task(
                 process_signature(
                     signature,
@@ -584,6 +646,8 @@ async def monitor_wallet():
     if not wallets:
         raise ValueError("No wallets configured")
 
+    configure_logging()
+    set_wallet_labels(wallets)
     repository = TradeRepository(DATABASE_PATH)
     market_data = MarketDataLayer()
     observation_tasks = set()
@@ -600,9 +664,13 @@ async def monitor_wallet():
                     await websocket.send(json.dumps(request))
                     response = json.loads(await websocket.recv())
                     if response.get("error") is not None:
-                        print(
-                            "Wallet subscription failed: "
-                            f"{str(response['error'])[:160]}"
+                        log.warning(
+                            "subscription_failed",
+                            wallet=wallet_label(
+                                request["params"][0]["mentions"][0]
+                            ),
+                            reason="subscription_error",
+                            error=str(response["error"])[:160],
                         )
                         continue
                     subscription_id = response.get("result")
@@ -612,10 +680,7 @@ async def monitor_wallet():
                         )
                 if not subscription_wallets:
                     raise ValueError("No wallet subscriptions succeeded")
-                print(
-                    f"Watching {len(subscription_wallets)} configured "
-                    f"{'wallet' if len(subscription_wallets) == 1 else 'wallets'}"
-                )
+                log.info("monitor_started", wallets=len(subscription_wallets))
                 rpc_slots = asyncio.Semaphore(1)
                 transaction_tasks: set[asyncio.Task] = set()
                 scheduled_signatures: set[str] = set()
@@ -635,6 +700,11 @@ async def monitor_wallet():
                             failed_signatures=failed_signatures,
                             wallets=wallets,
                         )
+                    )
+                metrics_task = None
+                if METRICS_SUMMARY_SECONDS > 0:
+                    metrics_task = asyncio.create_task(
+                        metrics_reporter(METRICS_SUMMARY_SECONDS)
                     )
 
                 try:
@@ -666,6 +736,7 @@ async def monitor_wallet():
                         if not signature or signature in scheduled_signatures:
                             continue
                         scheduled_signatures.add(signature)
+                        increment("signatures_received", source="wss")
 
                         task = asyncio.create_task(
                             process_signature(
@@ -695,9 +766,15 @@ async def monitor_wallet():
                     if backfill_task is not None:
                         backfill_task.cancel()
                         await asyncio.gather(backfill_task, return_exceptions=True)
+                    if metrics_task is not None:
+                        metrics_task.cancel()
+                        await asyncio.gather(metrics_task, return_exceptions=True)
         except TimeoutError:
-            print(
-                f"WebSocket connection attempt {connection_attempt + 1}/3 timed out; retrying..."
+            log.warning(
+                "websocket_timeout",
+                attempt=connection_attempt + 1,
+                max_attempts=3,
+                reason="timeout",
             )
             if connection_attempt == 2:
                 raise
