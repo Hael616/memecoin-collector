@@ -6,17 +6,7 @@ roughly in order, with the constraint that each one stays testable offline.
 
 ## Next up
 
-### 1. Walk-forward and parameter-sweep backtesting
-
-Add train/test splits over time, parameter sweeps, and a summary of sensitivity
-to fees, slippage, and exit rules. Keep the current single-run report as the
-primitive.
-
-**Acceptance:** the same stored data plus the same config yields identical
-results; swept results are reported with the number of entries per bucket so
-small samples are visible.
-
-### 2. Dockerfile and reproducible demo dataset
+### 1. Dockerfile and reproducible demo dataset
 
 Ship a container image and a small, sanitized fixture database so a reviewer can
 run every report without an RPC endpoint or API key.

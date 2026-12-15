@@ -462,13 +462,12 @@ def _simulate(
     )
 
 
-def run_backtest(
+def load_backtest_data(
     database_path: str,
     *,
     wallet: str | None = None,
-    config: BacktestConfig | None = None,
-) -> BacktestReport:
-    config = config or BacktestConfig()
+) -> tuple[list[EntrySnapshot], dict[str, list[ObservationSnapshot]], dict[str, str]]:
+    """Load entries, observations, and wallet labels once for simulations."""
     repository = TradeRepository(database_path)
     wallets = resolve_wallets(database_path, wallet)
     labels = {
@@ -482,12 +481,23 @@ def run_backtest(
         entries.extend(repository.get_entry_snapshots(watched))
         for observation in repository.get_observation_snapshots(wallet=watched):
             observations_by_entry[observation.entry_snapshot_id].append(observation)
+    return entries, dict(observations_by_entry), labels
 
+
+def simulate_entries(
+    entries: Sequence[EntrySnapshot],
+    observations_by_entry: dict[str, list[ObservationSnapshot]],
+    labels: dict[str, str],
+    config: BacktestConfig | None = None,
+) -> BacktestReport:
+    """Run a deterministic backtest over a chosen set of entries."""
+    config = config or BacktestConfig()
+    entry_list = list(entries)
     trades: list[BacktestTrade] = []
     skipped_unpriced = 0
     skipped_no_checkpoints = 0
     skipped_filters = 0
-    for entry in entries:
+    for entry in entry_list:
         observations = observations_by_entry.get(entry.entry_key, [])
         latest = _latest_observation(observations)
         basis = _entry_market_price(entry)
@@ -518,10 +528,25 @@ def run_backtest(
     return BacktestReport(
         config=config,
         trades=tuple(trades),
-        entries=len(entries),
+        entries=len(entry_list),
         skipped_unpriced=skipped_unpriced,
         skipped_no_checkpoints=skipped_no_checkpoints,
         skipped_filters=skipped_filters,
+    )
+
+
+def run_backtest(
+    database_path: str,
+    *,
+    wallet: str | None = None,
+    config: BacktestConfig | None = None,
+) -> BacktestReport:
+    config = config or BacktestConfig()
+    entries, observations_by_entry, labels = load_backtest_data(
+        database_path, wallet=wallet
+    )
+    return simulate_entries(
+        entries, observations_by_entry, labels, config
     )
 
 

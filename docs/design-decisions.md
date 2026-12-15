@@ -194,3 +194,19 @@ provider labels keep credentialed URLs out of logs.
 **Trade-off.** Multi-provider configuration adds moving parts. The default
 remains one endpoint with the existing free-tier cooldown behavior, so nothing
 changes until extra endpoints or budgets are configured.
+
+## 14. Sweeps and walk-forward reuse the single-run backtest
+
+**Decision.** Parameter sweeps and walk-forward folds call the same
+deterministic `simulate_entries` path as the single-run backtest. Walk-forward
+sorts entries by transaction time, expands the training window, selects the best
+training configuration by total PnL, and evaluates it on the following test
+segment. Every row and fold reports entry and trade counts.
+
+**Why.** One simulation primitive keeps single-run and swept results consistent
+and reproducible. Reporting sample counts prevents tiny buckets from looking
+authoritative.
+
+**Trade-off.** Selection is in-sample per fold and limited to the observed
+entry and checkpoint windows. Results are research evidence, not a prediction
+of future performance.

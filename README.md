@@ -100,6 +100,7 @@ Reports accept `--json` and `--database`. Most also accept `--wallet`;
 | `python -m app.analytics.positions` | FIFO positions, exits, unrealized PnL |
 | `python -m app.observation.performance` | Post-entry MFE/MAE, drawdown, horizons |
 | `python -m app.strategy.backtest` | Copy-entry backtest with fees and slippage |
+| `python -m app.strategy.sweep` | Parameter sweep and walk-forward backtest |
 
 Replay:
 
@@ -112,6 +113,23 @@ python -m app.database.replay --dry-run
 
 Replay rebuilds trades only. Entry state and checkpoints stay in the source
 database because a transaction alone cannot reconstruct them.
+
+## Strategy research
+
+`backtest` replays one fixed-rule configuration. `sweep` evaluates a
+deterministic grid of exit and cost parameters, reports sensitivity to fees,
+slippage, and exit rules, and runs time-ordered walk-forward folds that select
+parameters on train and evaluate them on the next test segment:
+
+```bash
+python -m app.strategy.sweep --folds 3
+python -m app.strategy.sweep --json
+```
+
+Use `--take-profit-grid`, `--stop-loss-grid`, `--max-holding-grid`,
+`--fee-bps-grid`, and `--slippage-bps-grid` to define the grid; `--folds 0`
+disables walk-forward. Every row and fold reports entry and trade counts so
+small samples stay visible.
 
 ## Configuration
 
@@ -170,7 +188,7 @@ migrated on open.
 | `app/snapshots/` | Entry snapshot construction |
 | `app/database/` | SQLite repositories, replay, reset, watch |
 | `app/analytics/` | Wallet PnL, positions, intelligence |
-| `app/strategy/` | Deterministic backtesting |
+| `app/strategy/` | Deterministic backtesting, parameter sweeps, walk-forward |
 | `docs/` | Brief, configuration, design decisions, roadmap |
 
 ## Limitations
