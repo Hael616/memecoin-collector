@@ -24,6 +24,7 @@ from app.config import LOG_FORMAT, LOG_LEVEL
 
 _HANDLER_MARKER = "_memecoin_collector_handler"
 _counters: Counter[str] = Counter()
+_gauges: dict[str, float] = {}
 _wallet_labels: dict[str, str] = {}
 
 
@@ -125,6 +126,10 @@ def configure_logging(
 
     root = logging.getLogger()
     root.setLevel(getattr(logging, resolved_level, logging.INFO))
+    # Third-party HTTP clients log full request URLs at INFO, which can include
+    # provider API keys in query strings. Keep them quiet regardless of level.
+    for noisy in ("httpx", "httpcore", "urllib3", "websockets"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     handler = next(
         (
             candidate
@@ -156,8 +161,17 @@ def snapshot() -> dict[str, int]:
     return dict(sorted(_counters.items()))
 
 
+def set_gauge(name: str, value: float) -> None:
+    _gauges[name] = value
+
+
+def gauges() -> dict[str, float]:
+    return dict(sorted(_gauges.items()))
+
+
 def reset_metrics() -> None:
     _counters.clear()
+    _gauges.clear()
 
 
 def set_wallet_labels(wallets: Sequence[str]) -> None:
@@ -175,8 +189,10 @@ def wallet_label(wallet: str) -> str:
 async def metrics_reporter(
     interval_seconds: float, *, sleep=asyncio.sleep
 ) -> None:
-    """Log a periodic counter summary until cancelled."""
+    """Log a periodic counter and gauge summary until cancelled."""
     reporter = get_logger("app.metrics")
     while True:
         await sleep(interval_seconds)
-        reporter.info("metrics_summary", counters=snapshot())
+        reporter.info(
+            "metrics_summary", counters=snapshot(), gauges=gauges()
+        )

@@ -4,7 +4,6 @@ import time
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
-from functools import partial
 from typing import Any
 
 import httpx
@@ -12,7 +11,6 @@ import websockets
 
 from app.config import (
     DATABASE_PATH,
-    FAILED_SIGNATURE_RETRY_SECONDS,
     METRICS_SUMMARY_SECONDS,
     OBSERVE_AFTER_SELL,
     SIGNATURE_BACKFILL_LIMIT,
@@ -40,6 +38,11 @@ from app.observability import (
 )
 from app.observation.tracker import observe_entry
 from app.snapshots.entry_snapshot import create_entry_snapshot
+from app.sources.ingest import (
+    ProcessFn,
+    SignatureEvent,
+    SignatureIngestQueue,
+)
 from app.sources.market_data import MarketDataLayer
 from app.sources.solana import (
     get_recent_signatures,
@@ -466,47 +469,11 @@ def release_observation(
     asyncio.create_task(market_data.stop_tracking(mint))
 
 
-def release_signature(
-    task: asyncio.Task,
-    signature: str,
-    scheduled_signatures: set[str],
-    failed_signatures: dict[str, float],
-) -> None:
-    scheduled_signatures.discard(signature)
-    try:
-        resolved = task.result()
-    except asyncio.CancelledError:
-        resolved = False
-    except Exception as error:
-        increment("transaction_tasks_failed")
-        log.error(
-            "transaction_task_failed",
-            signature=signature,
-            reason="task_error",
-            error=str(error),
-        )
-        resolved = False
-    if not resolved:
-        retry_after = FAILED_SIGNATURE_RETRY_SECONDS
-        cooldown = rpc_cooldown_remaining()
-        if cooldown > 0:
-            # The RPC told us when it will be ready again; requeue then instead
-            # of applying the much longer generic failure backoff.
-            retry_after = cooldown + 1.0
-        failed_signatures[signature] = time.monotonic() + retry_after
-
-
 async def backfill_cycle(
     *,
     http_client: httpx.AsyncClient,
     repository: TradeRepository,
-    market_data: MarketDataLayer,
-    observation_tasks: set[asyncio.Task],
-    transaction_tasks: set[asyncio.Task],
-    active_observations: dict[str, set[asyncio.Task]],
-    rpc_slots: asyncio.Semaphore,
-    scheduled_signatures: set[str],
-    failed_signatures: dict[str, float],
+    ingest: SignatureIngestQueue,
     wallets: Sequence[str],
     start_index: int,
     max_per_cycle: int,
@@ -545,38 +512,21 @@ async def backfill_cycle(
             signature = item.get("signature")
             if (
                 not signature
-                or signature in scheduled_signatures
+                or ingest.blocked(signature)
                 or repository.has_seen_signature(signature, wallet_address)
-                or failed_signatures.get(signature, 0) > time.monotonic()
             ):
                 continue
-            scheduled_signatures.add(signature)
+            event = SignatureEvent(
+                signature=signature,
+                received_wall_time=time.time(),
+                received_monotonic=time.monotonic(),
+                ingest_mode="backfill",
+                wallet=wallet_address,
+            )
+            if not ingest.enqueue(event):
+                increment("backfill_deferred", reason="queue_full")
+                return next_index
             increment("signatures_received", source="backfill")
-            task = asyncio.create_task(
-                process_signature(
-                    signature,
-                    time.time(),
-                    time.monotonic(),
-                    http_client=http_client,
-                    repository=repository,
-                    market_data=market_data,
-                    observation_tasks=observation_tasks,
-                    active_observations=active_observations,
-                    rpc_slots=rpc_slots,
-                    wallet_addresses=wallets,
-                    ingest_mode="backfill",
-                )
-            )
-            transaction_tasks.add(task)
-            task.add_done_callback(transaction_tasks.discard)
-            task.add_done_callback(
-                partial(
-                    release_signature,
-                    signature=signature,
-                    scheduled_signatures=scheduled_signatures,
-                    failed_signatures=failed_signatures,
-                )
-            )
             scheduled += 1
 
         if rpc_cooldown_remaining() > 0:
@@ -589,13 +539,7 @@ async def backfill_signatures(
     *,
     http_client: httpx.AsyncClient,
     repository: TradeRepository,
-    market_data: MarketDataLayer,
-    observation_tasks: set[asyncio.Task],
-    transaction_tasks: set[asyncio.Task],
-    active_observations: dict[str, set[asyncio.Task]],
-    rpc_slots: asyncio.Semaphore,
-    scheduled_signatures: set[str],
-    failed_signatures: dict[str, float],
+    ingest: SignatureIngestQueue,
     wallets: Sequence[str] = WALLET_ADDRESSES,
     max_per_cycle: int = SIGNATURE_BACKFILL_MAX_PER_CYCLE,
 ) -> None:
@@ -607,13 +551,7 @@ async def backfill_signatures(
         start_index = await backfill_cycle(
             http_client=http_client,
             repository=repository,
-            market_data=market_data,
-            observation_tasks=observation_tasks,
-            transaction_tasks=transaction_tasks,
-            active_observations=active_observations,
-            rpc_slots=rpc_slots,
-            scheduled_signatures=scheduled_signatures,
-            failed_signatures=failed_signatures,
+            ingest=ingest,
             wallets=wallets,
             start_index=start_index,
             max_per_cycle=max_per_cycle,
@@ -639,6 +577,34 @@ def subscription_requests(wallets: Sequence[str]) -> list[dict]:
         }
         for index, wallet in enumerate(wallets, start=1)
     ]
+
+
+def make_event_processor(
+    *,
+    http_client: httpx.AsyncClient,
+    repository: TradeRepository,
+    market_data: MarketDataLayer,
+    observation_tasks: set[asyncio.Task],
+    active_observations: dict[str, set[asyncio.Task]],
+    rpc_slots: asyncio.Semaphore,
+    wallets: Sequence[str],
+) -> ProcessFn:
+    async def process_event(event: SignatureEvent) -> bool:
+        return await process_signature(
+            event.signature,
+            event.received_wall_time,
+            event.received_monotonic,
+            http_client=http_client,
+            repository=repository,
+            market_data=market_data,
+            observation_tasks=observation_tasks,
+            active_observations=active_observations,
+            rpc_slots=rpc_slots,
+            wallet_addresses=wallets,
+            ingest_mode=event.ingest_mode,
+        )
+
+    return process_event
 
 
 async def monitor_wallet():
@@ -682,22 +648,26 @@ async def monitor_wallet():
                     raise ValueError("No wallet subscriptions succeeded")
                 log.info("monitor_started", wallets=len(subscription_wallets))
                 rpc_slots = asyncio.Semaphore(1)
-                transaction_tasks: set[asyncio.Task] = set()
-                scheduled_signatures: set[str] = set()
-                failed_signatures: dict[str, float] = {}
+
+                ingest = SignatureIngestQueue(
+                    make_event_processor(
+                        http_client=http_client,
+                        repository=repository,
+                        market_data=market_data,
+                        observation_tasks=observation_tasks,
+                        active_observations=active_observations,
+                        rpc_slots=rpc_slots,
+                        wallets=wallets,
+                    )
+                )
+                await ingest.start()
                 backfill_task = None
                 if SIGNATURE_BACKFILL_SECONDS > 0:
                     backfill_task = asyncio.create_task(
                         backfill_signatures(
                             http_client=http_client,
                             repository=repository,
-                            market_data=market_data,
-                            observation_tasks=observation_tasks,
-                            transaction_tasks=transaction_tasks,
-                            active_observations=active_observations,
-                            rpc_slots=rpc_slots,
-                            scheduled_signatures=scheduled_signatures,
-                            failed_signatures=failed_signatures,
+                            ingest=ingest,
                             wallets=wallets,
                         )
                     )
@@ -733,35 +703,17 @@ async def monitor_wallet():
                             continue
 
                         signature = value.get("signature")
-                        if not signature or signature in scheduled_signatures:
+                        if not signature or ingest.blocked(signature):
                             continue
-                        scheduled_signatures.add(signature)
-                        increment("signatures_received", source="wss")
-
-                        task = asyncio.create_task(
-                            process_signature(
-                                signature,
-                                time.time(),
-                                time.monotonic(),
-                                http_client=http_client,
-                                repository=repository,
-                                market_data=market_data,
-                                observation_tasks=observation_tasks,
-                                active_observations=active_observations,
-                                rpc_slots=rpc_slots,
-                                wallet_addresses=wallets,
-                            )
+                        event = SignatureEvent(
+                            signature=signature,
+                            received_wall_time=time.time(),
+                            received_monotonic=time.monotonic(),
+                            ingest_mode="wss",
+                            wallet=wallet_address,
                         )
-                        transaction_tasks.add(task)
-                        task.add_done_callback(
-                            partial(
-                                release_signature,
-                                signature=signature,
-                                scheduled_signatures=scheduled_signatures,
-                                failed_signatures=failed_signatures,
-                            )
-                        )
-                        task.add_done_callback(transaction_tasks.discard)
+                        if ingest.enqueue(event):
+                            increment("signatures_received", source="wss")
                 finally:
                     if backfill_task is not None:
                         backfill_task.cancel()
@@ -769,6 +721,7 @@ async def monitor_wallet():
                     if metrics_task is not None:
                         metrics_task.cancel()
                         await asyncio.gather(metrics_task, return_exceptions=True)
+                    await ingest.stop()
         except TimeoutError:
             log.warning(
                 "websocket_timeout",

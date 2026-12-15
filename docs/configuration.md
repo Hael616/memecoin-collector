@@ -18,6 +18,8 @@ All settings are environment variables read through `app/config.py`;
 | `SIGNATURE_BACKFILL_SECONDS` | `0` | Signature polling interval; `0` disables it |
 | `SIGNATURE_BACKFILL_LIMIT` | `50` | Signatures fetched per wallet per poll |
 | `SIGNATURE_BACKFILL_MAX_PER_CYCLE` | `10` | Global signatures scheduled per backfill cycle |
+| `INGEST_QUEUE_MAXSIZE` | `256` | Maximum pending signatures in the ingest queue |
+| `INGEST_WORKER_COUNT` | `1` | Worker tasks consuming signatures from the queue |
 | `RPC_RATE_LIMIT_COOLDOWN_SECONDS` | `30` | Cooldown after an RPC rate-limit response |
 | `FAILED_SIGNATURE_RETRY_SECONDS` | `300` | Delay before retrying a failed fetch |
 | `ONCHAIN_STATE_REFRESH_SECONDS` | `10` | On-chain state refresh interval |
@@ -74,6 +76,25 @@ SIGNATURE_BACKFILL_LIMIT=5
 SIGNATURE_BACKFILL_MAX_PER_CYCLE=10
 ```
 
+## Ingestion queue and backpressure
+
+Live WebSocket events and backfill signatures both enter a bounded queue
+(`INGEST_QUEUE_MAXSIZE`) consumed by `INGEST_WORKER_COUNT` worker tasks. The
+WebSocket reader only enqueues, so slow RPC or parsing work cannot delay
+observation checkpoints.
+
+- **Full queue policy:** a new signature is dropped, counted as
+  `signature_queue_dropped{reason=full}`, and logged with `reason=queue_full`.
+  It is not marked seen, so the backfill poller can recover it later.
+- **Backfill pressure:** a backfill cycle stops as soon as the queue is full and
+  counts `backfill_deferred{reason=queue_full}`; remaining signatures are picked
+  up on later cycles.
+- **Failures:** a failed or unresolved signature is removed from the in-flight
+  set and retried after `FAILED_SIGNATURE_RETRY_SECONDS`, or after the RPC
+  cooldown plus one second when rate-limited.
+- **Depth:** `signature_queue_depth` is reported as a gauge alongside the
+  periodic metrics summary.
+
 ## Timing and provenance
 
 Entry snapshots preserve the full detection chain separately:
@@ -101,10 +122,12 @@ Warnings for skipped observations and checkpoints include the wallet label,
 mint, signature, and reason. Wallet addresses are mapped to labels and are not
 printed.
 
-Process-local counters are summarized every `METRICS_SUMMARY_SECONDS` as a
-`metrics_summary` event. Set it to `0` to disable the summary. Counters cover
-received signatures, parsed/skipped trades, observed/skipped checkpoints, RPC
-retries, RPC errors, rate-limit cooldowns, and failed transaction tasks.
+Process-local counters and gauges are summarized every
+`METRICS_SUMMARY_SECONDS` as a `metrics_summary` event. Set it to `0` to disable
+the summary. Counters cover received signatures, queue enqueues/dequeues/drops,
+parsed/skipped trades, observed/skipped checkpoints, RPC retries, RPC errors,
+rate-limit cooldowns, and failed transaction tasks. Gauges include the current
+`signature_queue_depth`.
 
 ## Fomo wallet import
 

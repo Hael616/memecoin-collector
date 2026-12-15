@@ -5,6 +5,7 @@ import pytest
 
 from app.observability import reset_metrics, set_wallet_labels, snapshot
 from app.sources import pumpfun
+from app.sources.ingest import SignatureIngestQueue
 
 
 def make_transaction() -> dict:
@@ -494,9 +495,6 @@ def test_process_signature_stops_tracking_when_entry_fails(monkeypatch):
 
 
 def test_backfill_schedules_only_unscheduled_signatures(monkeypatch):
-    scheduled = {"c"}
-    failed: dict[str, float] = {}
-    transaction_tasks: set[asyncio.Task] = set()
     processed: list[str] = []
     calls = {"count": 0}
 
@@ -510,10 +508,6 @@ def test_backfill_schedules_only_unscheduled_signatures(monkeypatch):
             {"signature": "c"},
         ]
 
-    async def fake_process_signature(signature, *args, **kwargs):
-        processed.append(signature)
-        return True
-
     class Repository(FakeRepository):
         def has_trade(self, signature, wallet=None):
             return signature == "b"
@@ -521,34 +515,31 @@ def test_backfill_schedules_only_unscheduled_signatures(monkeypatch):
     monkeypatch.setattr(
         pumpfun, "get_recent_signatures", fake_recent_signatures
     )
-    monkeypatch.setattr(pumpfun, "process_signature", fake_process_signature)
     monkeypatch.setattr(pumpfun, "SIGNATURE_BACKFILL_SECONDS", 0)
 
     async def scenario():
+        async def process(event):
+            processed.append(event.signature)
+            return True
+
+        ingest = SignatureIngestQueue(process, maxsize=16, worker_count=1)
+        ingest.scheduled_signatures.add("c")
+        await ingest.start()
         with pytest.raises(asyncio.CancelledError):
             await pumpfun.backfill_signatures(
                 http_client=object(),
                 repository=Repository(),
-                market_data=FakeMarketData(),
-                observation_tasks=set(),
-                transaction_tasks=transaction_tasks,
-                active_observations={},
-                rpc_slots=asyncio.Semaphore(1),
-                scheduled_signatures=scheduled,
-                failed_signatures=failed,
+                ingest=ingest,
                 wallets=("wallet",),
             )
-        await asyncio.sleep(0)
-        if transaction_tasks:
-            await asyncio.gather(
-                *transaction_tasks, return_exceptions=True
-            )
+        await ingest.queue.join()
+        await ingest.stop()
+        return ingest
 
-    asyncio.run(scenario())
+    ingest = asyncio.run(scenario())
 
     assert processed == ["a"]
-    assert "b" not in scheduled
-    assert scheduled == {"c"}
+    assert ingest.scheduled_signatures == {"c"}
 
 
 def test_process_signature_tries_multiple_wallets(monkeypatch):
@@ -598,9 +589,8 @@ def test_process_signature_tries_multiple_wallets(monkeypatch):
 
 def test_backfill_queries_each_wallet(monkeypatch):
     calls: list[str] = []
-    processed: list[tuple[str, tuple[str, ...]]] = []
+    processed: list[tuple[str, str, str]] = []
     pass_number = {"value": 0}
-    transaction_tasks: set[asyncio.Task] = set()
 
     async def fake_recent_signatures(wallet_address, client, *, limit=50):
         calls.append(wallet_address)
@@ -609,42 +599,36 @@ def test_backfill_queries_each_wallet(monkeypatch):
             raise asyncio.CancelledError
         return [{"signature": f"sig-{wallet_address}"}]
 
-    async def fake_process_signature(signature, *args, **kwargs):
-        processed.append((signature, kwargs["wallet_addresses"]))
-        return True
-
     monkeypatch.setattr(
         pumpfun, "get_recent_signatures", fake_recent_signatures
     )
-    monkeypatch.setattr(pumpfun, "process_signature", fake_process_signature)
     monkeypatch.setattr(pumpfun, "SIGNATURE_BACKFILL_SECONDS", 0)
 
     async def scenario():
+        async def process(event):
+            processed.append(
+                (event.signature, event.wallet, event.ingest_mode)
+            )
+            return True
+
+        ingest = SignatureIngestQueue(process, maxsize=16, worker_count=1)
+        await ingest.start()
         with pytest.raises(asyncio.CancelledError):
             await pumpfun.backfill_signatures(
                 http_client=object(),
                 repository=FakeRepository(),
-                market_data=FakeMarketData(),
-                observation_tasks=set(),
-                transaction_tasks=transaction_tasks,
-                active_observations={},
-                rpc_slots=asyncio.Semaphore(1),
-                scheduled_signatures=set(),
-                failed_signatures={},
+                ingest=ingest,
                 wallets=("wallet-a", "wallet-b"),
             )
-        await asyncio.sleep(0)
-        if transaction_tasks:
-            await asyncio.gather(
-                *transaction_tasks, return_exceptions=True
-            )
+        await ingest.queue.join()
+        await ingest.stop()
 
     asyncio.run(scenario())
 
     assert calls == ["wallet-a", "wallet-b", "wallet-b"]
     assert processed == [
-        ("sig-wallet-a", ("wallet-a", "wallet-b")),
-        ("sig-wallet-b", ("wallet-a", "wallet-b")),
+        ("sig-wallet-a", "wallet-a", "backfill"),
+        ("sig-wallet-b", "wallet-b", "backfill"),
     ]
 
 
@@ -657,64 +641,63 @@ def test_backfill_cycle_respects_budget_and_rotates(monkeypatch):
     calls: list[tuple[str, int]] = []
     processed: list[str] = []
     completed: set[str] = set()
-    transaction_tasks: set[asyncio.Task] = set()
 
     async def fake_recent_signatures(wallet_address, client, *, limit=50):
         calls.append((wallet_address, limit))
         return [{"signature": value} for value in signatures[wallet_address]]
 
-    async def fake_process_signature(signature, *args, **kwargs):
-        processed.append(signature)
-        completed.add(signature)
-        return True
-
     monkeypatch.setattr(
         pumpfun, "get_recent_signatures", fake_recent_signatures
     )
-    monkeypatch.setattr(pumpfun, "process_signature", fake_process_signature)
     monkeypatch.setattr(pumpfun, "SIGNATURE_BACKFILL_LIMIT", 2)
 
     class Repository(FakeRepository):
         def has_trade(self, signature, wallet=None):
             return signature in completed
 
-    scheduled: set[str] = set()
+    async def scenario():
+        async def process(event):
+            processed.append(event.signature)
+            completed.add(event.signature)
+            return True
 
-    async def run_cycle(start_index: int) -> int:
-        next_index = await pumpfun.backfill_cycle(
-            http_client=object(),
-            repository=Repository(),
-            market_data=FakeMarketData(),
-            observation_tasks=set(),
-            transaction_tasks=transaction_tasks,
-            active_observations={},
-            rpc_slots=asyncio.Semaphore(1),
-            scheduled_signatures=scheduled,
-            failed_signatures={},
-            wallets=("wallet-a", "wallet-b", "wallet-c"),
-            start_index=start_index,
-            max_per_cycle=3,
-        )
-        await asyncio.sleep(0)
-        if transaction_tasks:
-            await asyncio.gather(
-                *transaction_tasks, return_exceptions=True
+        ingest = SignatureIngestQueue(process, maxsize=16, worker_count=1)
+        await ingest.start()
+        repository = Repository()
+
+        async def run_cycle(start_index: int) -> int:
+            next_index = await pumpfun.backfill_cycle(
+                http_client=object(),
+                repository=repository,
+                ingest=ingest,
+                wallets=("wallet-a", "wallet-b", "wallet-c"),
+                start_index=start_index,
+                max_per_cycle=3,
             )
-            transaction_tasks.clear()
-        return next_index
+            await ingest.queue.join()
+            return next_index
 
-    first_next = asyncio.run(run_cycle(0))
-    first_processed = list(processed)
+        first_next = await run_cycle(0)
+        first_processed = list(processed)
+        calls.clear()
+        processed.clear()
+        second_next = await run_cycle(first_next)
+        second_processed = list(processed)
+        await ingest.stop()
+        return first_next, first_processed, second_next, second_processed
 
-    calls.clear()
-    processed.clear()
-    second_next = asyncio.run(run_cycle(first_next))
+    (
+        first_next,
+        first_processed,
+        second_next,
+        second_processed,
+    ) = asyncio.run(scenario())
 
     assert first_next == 1
     assert first_processed == ["a2", "a1", "b2"]
     assert calls == [("wallet-b", 2), ("wallet-c", 2)]
     assert second_next == 2
-    assert processed == ["b1", "c2", "c1"]
+    assert second_processed == ["b1", "c2", "c1"]
 
 
 def test_backfill_cycle_skips_work_during_rpc_cooldown(monkeypatch):
@@ -729,22 +712,23 @@ def test_backfill_cycle_skips_work_during_rpc_cooldown(monkeypatch):
     )
     monkeypatch.setattr(pumpfun, "rpc_cooldown_remaining", lambda: 1.0)
 
-    next_index = asyncio.run(
-        pumpfun.backfill_cycle(
+    async def scenario():
+        async def process(event):
+            return True
+
+        ingest = SignatureIngestQueue(process, maxsize=4, worker_count=1)
+        next_index = await pumpfun.backfill_cycle(
             http_client=object(),
             repository=FakeRepository(),
-            market_data=FakeMarketData(),
-            observation_tasks=set(),
-            transaction_tasks=set(),
-            active_observations={},
-            rpc_slots=asyncio.Semaphore(1),
-            scheduled_signatures=set(),
-            failed_signatures={},
+            ingest=ingest,
             wallets=("wallet-a", "wallet-b"),
             start_index=0,
             max_per_cycle=10,
         )
-    )
+        return next_index, ingest.depth
+
+    next_index, depth = asyncio.run(scenario())
 
     assert next_index == 1
     assert calls == []
+    assert depth == 0

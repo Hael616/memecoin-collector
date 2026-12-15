@@ -6,18 +6,7 @@ roughly in order, with the constraint that each one stays testable offline.
 
 ## Near term
 
-### 1. Queue-based ingestion with backpressure
-
-Move WebSocket handling, transaction fetching, and parsing onto bounded queues
-with explicit drop/retry policy. Today, slow RPC calls can delay checkpoint
-capture because collection and observation share the event loop.
-
-**Acceptance:** a simulated slow RPC does not delay checkpoint scheduling beyond
-the lateness budget; queue depth and dropped work are counted.
-
-## Medium term
-
-### 2. RPC failover and provider abstraction
+### 1. RPC failover and provider abstraction
 
 Support multiple HTTP/WebSocket endpoints with health checks, failover, and
 per-provider rate-limit budgets. Keep the current free-tier behavior as the
@@ -26,7 +15,9 @@ default.
 **Acceptance:** a failing primary endpoint fails over without losing live
 subscriptions; failover is covered by a deterministic fake transport.
 
-### 3. Walk-forward and parameter-sweep backtesting
+## Medium term
+
+### 2. Walk-forward and parameter-sweep backtesting
 
 Add train/test splits over time, parameter sweeps, and a summary of sensitivity
 to fees, slippage, and exit rules. Keep the current single-run report as the
@@ -36,7 +27,7 @@ primitive.
 results; swept results are reported with the number of entries per bucket so
 small samples are visible.
 
-### 4. Dockerfile and reproducible demo dataset
+### 3. Dockerfile and reproducible demo dataset
 
 Ship a container image and a small, sanitized fixture database so a reviewer can
 run every report without an RPC endpoint or API key.

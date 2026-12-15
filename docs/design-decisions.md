@@ -163,3 +163,18 @@ the same reports scriptable.
 **Trade-off.** Each report re-queries SQLite rather than maintaining
 materialized aggregates. At research-scale data volumes this is simpler and fast
 enough; it would need revisiting for continuous large-scale reporting.
+
+## 12. Ingestion is bounded; drops must be recoverable
+
+**Decision.** Route live WebSocket and backfill signatures through a bounded
+queue consumed by worker tasks. On overflow, drop the new signature, count it,
+and leave it unseen so backfill can recover it; stop a backfill cycle when the
+queue is full. Failed processing gets cooldown-aware backoff.
+
+**Why.** A slow RPC or a trade burst should not grow memory without bound or
+delay observation checkpoints. Dropping is acceptable only when a deterministic
+recovery path exists, and the depth/drop counters make overload visible.
+
+**Trade-off.** Under sustained overload some live events are processed later by
+backfill instead of in real time. The queue depth gauge and drop/deferred
+counters expose that gap.

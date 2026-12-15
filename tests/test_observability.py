@@ -8,10 +8,12 @@ import pytest
 from app.observability import (
     StructuredFormatter,
     configure_logging,
+    gauges,
     get_logger,
     increment,
     metrics_reporter,
     reset_metrics,
+    set_gauge,
     set_wallet_labels,
     snapshot,
     wallet_label,
@@ -66,6 +68,10 @@ def test_structured_formatter_emits_text_and_json():
 def test_configure_logging_adds_one_handler():
     root = logging.getLogger()
     previous_level = root.level
+    noisy_loggers = ("httpx", "httpcore", "urllib3", "websockets")
+    previous_noisy = {
+        name: logging.getLogger(name).level for name in noisy_loggers
+    }
     try:
         configure_logging(level="DEBUG", log_format="text")
         configure_logging(level="DEBUG", log_format="text")
@@ -75,11 +81,15 @@ def test_configure_logging_adds_one_handler():
             if getattr(handler, "_memecoin_collector_handler", False)
         ]
         assert len(handlers) == 1
+        for name in noisy_loggers:
+            assert logging.getLogger(name).level >= logging.WARNING
     finally:
         for handler in list(root.handlers):
             if getattr(handler, "_memecoin_collector_handler", False):
                 root.removeHandler(handler)
         root.setLevel(previous_level)
+        for name, level in previous_noisy.items():
+            logging.getLogger(name).setLevel(level)
 
 
 def test_counters_snapshot_and_reset():
@@ -97,6 +107,16 @@ def test_counters_snapshot_and_reset():
 
     reset_metrics()
     assert snapshot() == {}
+
+
+def test_gauges_track_current_values():
+    reset_metrics()
+    set_gauge("signature_queue_depth", 3)
+    assert gauges() == {"signature_queue_depth": 3}
+    set_gauge("signature_queue_depth", 0)
+    assert gauges() == {"signature_queue_depth": 0}
+    reset_metrics()
+    assert gauges() == {}
 
 
 def test_wallet_labels_are_stable_and_hide_addresses():

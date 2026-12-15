@@ -53,6 +53,8 @@ Design invariants:
 - **Checkpoints are append-only** and scheduled at target times; late ones are
   skipped rather than relabeled.
 - **Raw transactions are stored** before parsing, so replay is possible.
+- **Ingestion is bounded.** A signature queue decouples WebSocket reads from
+  RPC/parse work; full-queue drops are counted and recovered by backfill.
 - **A transaction can belong to several watched wallets.** Trades are keyed by
   `(signature, wallet)`; entries use `entry_key = signature:wallet`.
 - **Reports never print addresses.** Wallets are labeled `wallet_1…N`.

@@ -53,6 +53,8 @@ LOG_FORMAT = os.getenv("LOG_FORMAT", "text")
 METRICS_SUMMARY_SECONDS = float(
     os.getenv("METRICS_SUMMARY_SECONDS", "60")
 )
+INGEST_QUEUE_MAXSIZE = max(1, int(os.getenv("INGEST_QUEUE_MAXSIZE", "256")))
+INGEST_WORKER_COUNT = max(1, int(os.getenv("INGEST_WORKER_COUNT", "1")))
 OBSERVATION_INTERVALS = tuple(
     range(
         OBSERVATION_INTERVAL_SECONDS,

@@ -1,54 +1,53 @@
 import asyncio
 import time
 
-from app.sources import pumpfun
+from app.sources import ingest, pumpfun
+from app.sources.ingest import SignatureEvent, SignatureIngestQueue
 
 
-def _failed_task() -> asyncio.Task:
+def _run_queue(process_result, monkeypatch, *, cooldown, retry_seconds=300.0):
+    monkeypatch.setattr(ingest, "rpc_cooldown_remaining", lambda: cooldown)
+    monkeypatch.setattr(ingest, "FAILED_SIGNATURE_RETRY_SECONDS", retry_seconds)
+
     async def scenario():
-        return await asyncio.create_task(asyncio.sleep(0, result=False))
+        async def process(_event):
+            return process_result
+
+        queue = SignatureIngestQueue(process, maxsize=4, worker_count=1)
+        await queue.start()
+        assert queue.enqueue(
+            SignatureEvent("sig", time.time(), time.monotonic())
+        )
+        await queue.queue.join()
+        await queue.stop()
+        return queue
 
     return asyncio.run(scenario())
 
 
 def test_rate_limited_signature_requeues_after_cooldown(monkeypatch):
-    monkeypatch.setattr(pumpfun, "rpc_cooldown_remaining", lambda: 27.5)
-    scheduled = {"sig"}
-    failed: dict[str, float] = {}
-
     before = time.monotonic()
-    pumpfun.release_signature(_failed_task(), "sig", scheduled, failed)
+    queue = _run_queue(False, monkeypatch, cooldown=27.5)
 
-    assert "sig" not in scheduled
-    assert before + 26 <= failed["sig"] <= time.monotonic() + 29
+    assert "sig" not in queue.scheduled_signatures
+    assert before + 26 <= queue.failed_signatures["sig"] <= time.monotonic() + 29
 
 
 def test_generic_failure_uses_long_backoff(monkeypatch):
-    monkeypatch.setattr(pumpfun, "rpc_cooldown_remaining", lambda: 0.0)
-    monkeypatch.setattr(pumpfun, "FAILED_SIGNATURE_RETRY_SECONDS", 300.0)
-    scheduled = {"sig"}
-    failed: dict[str, float] = {}
-
     before = time.monotonic()
-    pumpfun.release_signature(_failed_task(), "sig", scheduled, failed)
+    queue = _run_queue(False, monkeypatch, cooldown=0.0)
 
-    assert before + 299 <= failed["sig"] <= time.monotonic() + 301
+    assert "sig" not in queue.scheduled_signatures
+    assert (
+        before + 299 <= queue.failed_signatures["sig"] <= time.monotonic() + 301
+    )
 
 
 def test_resolved_signature_is_not_requeued(monkeypatch):
-    monkeypatch.setattr(pumpfun, "rpc_cooldown_remaining", lambda: 0.0)
-    scheduled = {"sig"}
-    failed: dict[str, float] = {}
+    queue = _run_queue(True, monkeypatch, cooldown=0.0)
 
-    async def scenario():
-        task = asyncio.create_task(asyncio.sleep(0, result=True))
-        await task
-        return task
-
-    pumpfun.release_signature(asyncio.run(scenario()), "sig", scheduled, failed)
-
-    assert "sig" not in scheduled
-    assert failed == {}
+    assert "sig" not in queue.scheduled_signatures
+    assert queue.failed_signatures == {}
 
 
 class FakeMarketData:
