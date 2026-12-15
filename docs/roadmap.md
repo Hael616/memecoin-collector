@@ -6,19 +6,7 @@ roughly in order, with the constraint that each one stays testable offline.
 
 ## Near term
 
-### 1. Raydium CLMM, Meteora, and Orca pool decoding
-
-Decode the remaining major venues on-chain instead of relying on external USD
-enrichment. Each venue needs a layout decoder, pool verification, and fixture
-tests built from real accounts.
-
-**Acceptance:** pool state is decoded and labeled `onchain`; a non-WSOL or
-undecoded pool is still explicitly marked rather than silently approximated.
-
-**Why:** this directly removes the largest labeled limitation in the README and
-keeps the SOL-denominated invariant across more of the market.
-
-### 2. Queue-based ingestion with backpressure
+### 1. Queue-based ingestion with backpressure
 
 Move WebSocket handling, transaction fetching, and parsing onto bounded queues
 with explicit drop/retry policy. Today, slow RPC calls can delay checkpoint
@@ -29,7 +17,7 @@ the lateness budget; queue depth and dropped work are counted.
 
 ## Medium term
 
-### 3. RPC failover and provider abstraction
+### 2. RPC failover and provider abstraction
 
 Support multiple HTTP/WebSocket endpoints with health checks, failover, and
 per-provider rate-limit budgets. Keep the current free-tier behavior as the
@@ -38,7 +26,7 @@ default.
 **Acceptance:** a failing primary endpoint fails over without losing live
 subscriptions; failover is covered by a deterministic fake transport.
 
-### 4. Walk-forward and parameter-sweep backtesting
+### 3. Walk-forward and parameter-sweep backtesting
 
 Add train/test splits over time, parameter sweeps, and a summary of sensitivity
 to fees, slippage, and exit rules. Keep the current single-run report as the
@@ -48,7 +36,7 @@ primitive.
 results; swept results are reported with the number of entries per bucket so
 small samples are visible.
 
-### 5. Dockerfile and reproducible demo dataset
+### 4. Dockerfile and reproducible demo dataset
 
 Ship a container image and a small, sanitized fixture database so a reviewer can
 run every report without an RPC endpoint or API key.

@@ -35,7 +35,7 @@ Set `WALLET_ADDRESS` or `WALLET_ADDRESSES` in `.env`, then:
 python -m app.main
 ```
 
-The monitor subscribes over WebSocket and prints trade events until `Ctrl+C`.
+The monitor subscribes over WebSocket and logs trade events until `Ctrl+C`.
 Never commit `.env`.
 
 ## How it works
@@ -48,6 +48,8 @@ Design invariants:
 
 - **SOL is canonical.** USD is optional enrichment and is always labeled.
 - **Entry state comes from the trade transaction**, not a later pool read.
+- **Pools are decoded on-chain** for PumpSwap, Raydium AMM v4/CPMM/CLMM,
+  Meteora DLMM, and Orca Whirlpool; other venues use labeled external fallback.
 - **Checkpoints are append-only** and scheduled at target times; late ones are
   skipped rather than relabeled.
 - **Raw transactions are stored** before parsing, so replay is possible.
@@ -167,8 +169,9 @@ migrated on open.
 - Detects Pump.fun, PumpSwap, Raydium AMM v4, and Raydium CPMM trades. Other
   venues are not detected as trades.
 - Token-to-token swaps without SOL settlement are skipped.
-- Raydium CLMM, Meteora, and Orca pools are not decoded; their market data is
-  external USD converted to SOL and labeled `external_usd/sol`.
+- On-chain pool state covers PumpSwap, Raydium AMM v4/CPMM/CLMM, Meteora DLMM,
+  and Orca Whirlpool. Other venues fall back to external USD converted to SOL
+  and labeled `external_usd/sol`.
 - Backfill is budgeted globally and yields to RPC rate limits, so historical
   catch-up can lag behind live traffic.
 

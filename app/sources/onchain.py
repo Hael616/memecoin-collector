@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import struct
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
@@ -10,15 +11,30 @@ import httpx
 
 from app.config import (
     DEXSCREENER_TOKEN_URL,
+    METEORA_DLMM_PROGRAM_ID,
+    ORCA_WHIRLPOOL_PROGRAM_ID,
     PUMP_AMM_PROGRAM_ID,
     PUMP_PROGRAM_ID,
     RAYDIUM_AMM_PROGRAM_ID,
+    RAYDIUM_CLMM_PROGRAM_ID,
     RAYDIUM_CPMM_PROGRAM_ID,
     SOLANA_RPC_URL,
     WSOL_MINT,
 )
 from app.detection.amm_parser import decode_amm_pool
+from app.detection.meteora_dlmm import (
+    decode_meteora_dlmm_pool,
+    dlmm_price_token_y_per_token_x,
+)
+from app.detection.orca_whirlpool import (
+    decode_orca_whirlpool_pool,
+    whirlpool_price_token_b_per_token_a,
+)
 from app.detection.raydium_amm import decode_raydium_amm_pool
+from app.detection.raydium_clmm import (
+    clmm_price_token1_per_token0,
+    decode_raydium_clmm_pool,
+)
 from app.detection.raydium_cpmm import decode_raydium_cpmm_pool
 
 LAMPORTS_PER_SOL = Decimal("1000000000")
@@ -68,6 +84,9 @@ class OnChainTokenStateSource:
         self._pool_lookup_cache: dict[str, tuple[float, str | None]] = {}
         self._raydium_lookup_cache: dict[str, tuple[float, str | None]] = {}
         self._cpmm_lookup_cache: dict[str, tuple[float, str | None]] = {}
+        self._clmm_lookup_cache: dict[str, tuple[float, str | None]] = {}
+        self._meteora_lookup_cache: dict[str, tuple[float, str | None]] = {}
+        self._orca_lookup_cache: dict[str, tuple[float, str | None]] = {}
         self._pool_discovery: dict[str, str] = {}
         self._pool_protocols: dict[str, str] = {}
         self._dex_pairs_cache: dict[str, tuple[float, list[dict] | None]] = {}
@@ -350,6 +369,121 @@ class OnChainTokenStateSource:
         self._cpmm_lookup_cache[mint] = (now, pool)
         return pool
 
+    async def _find_verified_pool(
+        self,
+        mint: str,
+        client: httpx.AsyncClient,
+        *,
+        dex_id: str,
+        label: str | None,
+        program_id: str,
+        protocol: str,
+        decoder: Callable[[bytes], dict[str, Any] | None],
+        mint_keys: tuple[str, str],
+        cache: dict[str, tuple[float, str | None]],
+    ) -> str | None:
+        """Find a pool from DexScreener hints, then verify owner and layout."""
+        now = asyncio.get_running_loop().time()
+        cached = cache.get(mint)
+        if cached is not None and now - cached[0] < POOL_LOOKUP_RETRY_SECONDS:
+            return cached[1]
+
+        pairs = await self._get_dexscreener_pairs(mint, client)
+        candidates = []
+        for pair in pairs or []:
+            if pair.get("dexId") != dex_id or not pair.get("pairAddress"):
+                continue
+            labels = pair.get("labels") or []
+            if label is not None and labels and label not in labels:
+                continue
+            candidates.append(pair)
+        wsol_quoted = [
+            pair
+            for pair in candidates
+            if (pair.get("quoteToken") or {}).get("address") == WSOL_MINT
+        ]
+        if wsol_quoted:
+            candidates = wsol_quoted
+        ordered = sorted(
+            candidates,
+            key=lambda pair: float(
+                (pair.get("liquidity") or {}).get("usd") or 0
+            ),
+            reverse=True,
+        )
+
+        pool = None
+        for pair in ordered:
+            address = pair["pairAddress"]
+            try:
+                account = await self._get_account(address, client)
+            except (httpx.HTTPError, ValueError):
+                continue
+            if not account or account.get("owner") != program_id:
+                continue
+            encoded = (account.get("data") or [None])[0]
+            if not encoded:
+                continue
+            decoded = decoder(base64.b64decode(encoded))
+            if decoded is None:
+                continue
+            if mint not in (decoded[mint_keys[0]], decoded[mint_keys[1]]):
+                continue
+            pool = address
+            break
+
+        if pool is not None:
+            self._pool_discovery[mint] = "dexscreener"
+            self._pool_protocols[mint] = protocol
+
+        cache[mint] = (now, pool)
+        return pool
+
+    async def find_raydium_clmm_pool(
+        self, mint: str, client: httpx.AsyncClient
+    ) -> str | None:
+        return await self._find_verified_pool(
+            mint,
+            client,
+            dex_id="raydium",
+            label="CLMM",
+            program_id=RAYDIUM_CLMM_PROGRAM_ID,
+            protocol="raydium_clmm",
+            decoder=decode_raydium_clmm_pool,
+            mint_keys=("token_mint_0", "token_mint_1"),
+            cache=self._clmm_lookup_cache,
+        )
+
+    async def find_meteora_dlmm_pool(
+        self, mint: str, client: httpx.AsyncClient
+    ) -> str | None:
+        return await self._find_verified_pool(
+            mint,
+            client,
+            dex_id="meteora",
+            label="DLMM",
+            program_id=METEORA_DLMM_PROGRAM_ID,
+            protocol="meteora_dlmm",
+            decoder=decode_meteora_dlmm_pool,
+            mint_keys=("token_x_mint", "token_y_mint"),
+            cache=self._meteora_lookup_cache,
+        )
+
+    async def find_orca_pool(
+        self, mint: str, client: httpx.AsyncClient
+    ) -> str | None:
+        return await self._find_verified_pool(
+            mint,
+            client,
+            dex_id="orca",
+            label="wp",
+            program_id=ORCA_WHIRLPOOL_PROGRAM_ID,
+            protocol="orca_whirlpool",
+            decoder=decode_orca_whirlpool_pool,
+            mint_keys=("token_mint_a", "token_mint_b"),
+            cache=self._orca_lookup_cache,
+        )
+
     @staticmethod
     def _token_account_amount(
         account: dict[str, Any] | None, mint: str
@@ -396,6 +530,9 @@ class OnChainTokenStateSource:
         self._pool_lookup_cache.pop(mint, None)
         self._raydium_lookup_cache.pop(mint, None)
         self._cpmm_lookup_cache.pop(mint, None)
+        self._clmm_lookup_cache.pop(mint, None)
+        self._meteora_lookup_cache.pop(mint, None)
+        self._orca_lookup_cache.pop(mint, None)
         self._pool_discovery.pop(mint, None)
         self._pool_protocols.pop(mint, None)
         self._dex_pairs_cache.pop(mint, None)
@@ -660,6 +797,258 @@ class OnChainTokenStateSource:
         self._pool_protocols[mint] = "raydium_cpmm"
         return state
 
+    async def _get_owned_account_data(
+        self,
+        address: str,
+        client: httpx.AsyncClient,
+        program_id: str,
+    ) -> bytes | None:
+        try:
+            account = await self._get_account(address, client)
+        except (httpx.HTTPError, ValueError):
+            return None
+        if not account or account.get("owner") != program_id:
+            return None
+        encoded = (account.get("data") or [None])[0]
+        if not encoded:
+            return None
+        return base64.b64decode(encoded)
+
+    async def _get_oriented_pool_state(
+        self,
+        mint: str,
+        pool_address: str,
+        client: httpx.AsyncClient,
+        metadata: dict[str, int] | None,
+        *,
+        protocol: str,
+        pool: dict[str, Any],
+        mint_keys: tuple[str, str],
+        vault_keys: tuple[str, str],
+        price_from_decimals: Callable[[int, int], Decimal | None],
+        reference: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        mint0 = pool[mint_keys[0]]
+        mint1 = pool[mint_keys[1]]
+        if mint == mint0:
+            base_is_first = True
+            quote_mint = mint1
+        elif mint == mint1:
+            base_is_first = False
+            quote_mint = mint0
+        else:
+            return None
+
+        vault0 = pool[vault_keys[0]]
+        vault1 = pool[vault_keys[1]]
+        vaults = await self._get_multiple_accounts([vault0, vault1], client)
+        if not vaults or len(vaults) < 2:
+            return None
+        token0 = self._token_account_amount(vaults[0], mint0)
+        token1 = self._token_account_amount(vaults[1], mint1)
+        if token0 is None or token1 is None:
+            return None
+
+        raw0, decimals0 = token0
+        raw1, decimals1 = token1
+        reserves0 = Decimal(raw0) / (Decimal(10) ** decimals0)
+        reserves1 = Decimal(raw1) / (Decimal(10) ** decimals1)
+        if reserves0 <= 0 or reserves1 <= 0:
+            return None
+
+        price_token1_per_token0 = price_from_decimals(decimals0, decimals1)
+        if price_token1_per_token0 is None or price_token1_per_token0 <= 0:
+            return None
+
+        if base_is_first:
+            base_decimals = decimals0
+            base_reserves = reserves0
+            quote_reserves = reserves1
+            price_quote = price_token1_per_token0
+            base_vault, quote_vault = vault0, vault1
+        else:
+            base_decimals = decimals1
+            base_reserves = reserves1
+            quote_reserves = reserves0
+            price_quote = Decimal(1) / price_token1_per_token0
+            base_vault, quote_vault = vault1, vault0
+
+        state: dict[str, Any] = {
+            "token_decimals": base_decimals,
+            "price_quote": price_quote,
+            "quote_mint": quote_mint,
+            "base_reserves": base_reserves,
+            "quote_reserves": quote_reserves,
+            "liquidity_quote": quote_reserves * 2,
+            "amm_pool": pool_address,
+            "source": "solana",
+            "raw_reference": {
+                "amm_pool": pool_address,
+                "base_vault": base_vault,
+                "quote_vault": quote_vault,
+                "mint": mint,
+                "protocol": protocol,
+                "pool_discovery": self._pool_discovery.get(mint, "provided"),
+                **(reference or {}),
+            },
+        }
+        if metadata is not None:
+            total_supply_ui = Decimal(metadata["supply"]) / (
+                Decimal(10) ** metadata["decimals"]
+            )
+            state["token_total_supply"] = metadata["supply"]
+            state["token_total_supply_ui"] = total_supply_ui
+        if quote_mint == WSOL_MINT:
+            state["price_sol"] = price_quote
+            state["liquidity_sol"] = quote_reserves * 2
+            if metadata is not None:
+                state["market_cap_sol"] = (
+                    state["token_total_supply_ui"] * price_quote
+                )
+
+        self._selected_pools[mint] = pool_address
+        self._pool_protocols[mint] = protocol
+        return state
+
+    async def _get_raydium_clmm_state(
+        self,
+        mint: str,
+        pool_address: str,
+        client: httpx.AsyncClient,
+        metadata: dict[str, int] | None,
+    ) -> dict[str, Any] | None:
+        data = await self._get_owned_account_data(
+            pool_address, client, RAYDIUM_CLMM_PROGRAM_ID
+        )
+        if data is None:
+            return None
+        pool = decode_raydium_clmm_pool(data)
+        if pool is None:
+            return None
+        return await self._get_oriented_pool_state(
+            mint,
+            pool_address,
+            client,
+            metadata,
+            protocol="raydium_clmm",
+            pool=pool,
+            mint_keys=("token_mint_0", "token_mint_1"),
+            vault_keys=("token_vault_0", "token_vault_1"),
+            price_from_decimals=(
+                lambda decimals_0, decimals_1: clmm_price_token1_per_token0(
+                    pool["sqrt_price_x64"], decimals_0, decimals_1
+                )
+            ),
+            reference={
+                "sqrt_price_x64": pool["sqrt_price_x64"],
+                "tick_current": pool["tick_current"],
+            },
+        )
+
+    async def _get_meteora_dlmm_state(
+        self,
+        mint: str,
+        pool_address: str,
+        client: httpx.AsyncClient,
+        metadata: dict[str, int] | None,
+    ) -> dict[str, Any] | None:
+        data = await self._get_owned_account_data(
+            pool_address, client, METEORA_DLMM_PROGRAM_ID
+        )
+        if data is None:
+            return None
+        pool = decode_meteora_dlmm_pool(data)
+        if pool is None:
+            return None
+        return await self._get_oriented_pool_state(
+            mint,
+            pool_address,
+            client,
+            metadata,
+            protocol="meteora_dlmm",
+            pool=pool,
+            mint_keys=("token_x_mint", "token_y_mint"),
+            vault_keys=("reserve_x", "reserve_y"),
+            price_from_decimals=(
+                lambda decimals_x, decimals_y: dlmm_price_token_y_per_token_x(
+                    pool["active_id"],
+                    pool["bin_step"],
+                    decimals_x,
+                    decimals_y,
+                )
+            ),
+            reference={
+                "active_id": pool["active_id"],
+                "bin_step": pool["bin_step"],
+            },
+        )
+
+    async def _get_orca_whirlpool_state(
+        self,
+        mint: str,
+        pool_address: str,
+        client: httpx.AsyncClient,
+        metadata: dict[str, int] | None,
+    ) -> dict[str, Any] | None:
+        data = await self._get_owned_account_data(
+            pool_address, client, ORCA_WHIRLPOOL_PROGRAM_ID
+        )
+        if data is None:
+            return None
+        pool = decode_orca_whirlpool_pool(data)
+        if pool is None:
+            return None
+        return await self._get_oriented_pool_state(
+            mint,
+            pool_address,
+            client,
+            metadata,
+            protocol="orca_whirlpool",
+            pool=pool,
+            mint_keys=("token_mint_a", "token_mint_b"),
+            vault_keys=("token_vault_a", "token_vault_b"),
+            price_from_decimals=(
+                lambda decimals_a, decimals_b: (
+                    whirlpool_price_token_b_per_token_a(
+                        pool["sqrt_price"], decimals_a, decimals_b
+                    )
+                )
+            ),
+            reference={"sqrt_price": pool["sqrt_price"]},
+        )
+
+    async def _get_pool_state_by_protocol(
+        self,
+        protocol: str,
+        mint: str,
+        pool_address: str,
+        client: httpx.AsyncClient,
+        metadata: dict[str, int] | None,
+    ) -> dict[str, Any] | None:
+        if protocol == "raydium_amm":
+            return await self._get_raydium_amm_state(
+                mint, pool_address, client, metadata
+            )
+        if protocol == "raydium_cpmm":
+            return await self._get_raydium_cpmm_state(
+                mint, pool_address, client, metadata
+            )
+        if protocol == "raydium_clmm":
+            return await self._get_raydium_clmm_state(
+                mint, pool_address, client, metadata
+            )
+        if protocol == "meteora_dlmm":
+            return await self._get_meteora_dlmm_state(
+                mint, pool_address, client, metadata
+            )
+        if protocol == "orca_whirlpool":
+            return await self._get_orca_whirlpool_state(
+                mint, pool_address, client, metadata
+            )
+        return await self._get_amm_state(
+            mint, pool_address, client, metadata
+        )
+
     async def get_state(
         self,
         mint: str,
@@ -686,18 +1075,9 @@ class OnChainTokenStateSource:
                 if pool_address
                 else self._pool_protocols.get(mint, "pumpswap")
             )
-            if protocol == "raydium_amm":
-                amm_state = await self._get_raydium_amm_state(
-                    mint, pool, client, metadata
-                )
-            elif protocol == "raydium_cpmm":
-                amm_state = await self._get_raydium_cpmm_state(
-                    mint, pool, client, metadata
-                )
-            else:
-                amm_state = await self._get_amm_state(
-                    mint, pool, client, metadata
-                )
+            amm_state = await self._get_pool_state_by_protocol(
+                protocol, mint, pool, client, metadata
+            )
             if amm_state is not None:
                 return amm_state
             if self._selected_pools.get(mint) == pool:
@@ -752,21 +1132,31 @@ class OnChainTokenStateSource:
                     protocol = self._pool_protocols.get(
                         mint, "raydium_cpmm"
                     )
+                if pool_address is None:
+                    pool_address = await self.find_raydium_clmm_pool(
+                        mint, client
+                    )
+                    protocol = self._pool_protocols.get(
+                        mint, "raydium_clmm"
+                    )
+                if pool_address is None:
+                    pool_address = await self.find_meteora_dlmm_pool(
+                        mint, client
+                    )
+                    protocol = self._pool_protocols.get(
+                        mint, "meteora_dlmm"
+                    )
+                if pool_address is None:
+                    pool_address = await self.find_orca_pool(mint, client)
+                    protocol = self._pool_protocols.get(
+                        mint, "orca_whirlpool"
+                    )
                 if pool_address:
                     self._selected_pools[mint] = pool_address
                     self._pool_protocols[mint] = protocol
-                    if protocol == "raydium_amm":
-                        amm_state = await self._get_raydium_amm_state(
-                            mint, pool_address, client, metadata
-                        )
-                    elif protocol == "raydium_cpmm":
-                        amm_state = await self._get_raydium_cpmm_state(
-                            mint, pool_address, client, metadata
-                        )
-                    else:
-                        amm_state = await self._get_amm_state(
-                            mint, pool_address, client, metadata
-                        )
+                    amm_state = await self._get_pool_state_by_protocol(
+                        protocol, mint, pool_address, client, metadata
+                    )
                     if amm_state is not None:
                         amm_state["bonding_curve_complete"] = True
                         return amm_state

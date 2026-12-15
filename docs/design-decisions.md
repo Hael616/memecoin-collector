@@ -108,16 +108,18 @@ alone, so those stay in the source database.
 
 ## 8. Pool discovery may be external; pool state is always on-chain
 
-**Decision.** Prefer `getProgramAccounts` for pool discovery. When the RPC
-rejects it, use DexScreener pair hints to find a candidate, then decode and
-verify that pool on-chain before using it.
+**Decision.** Prefer `getProgramAccounts` for PumpSwap discovery. For Raydium
+(AMM v4, CPMM, CLMM), Meteora DLMM, and Orca Whirlpool, use DexScreener pair
+hints to find a candidate, then verify the owner program and decode the pool
+on-chain before using it.
 
 **Why.** Discovery is a search problem where a hint is cheap and useful. State is
 a correctness problem where a hint is not evidence. Separating the two keeps
 external providers from becoming a source of truth.
 
-**Trade-off.** Some venues (Raydium CLMM, Meteora, Orca) are not decoded yet;
-their market data is labeled external and converted from USD only as a fallback.
+**Trade-off.** A few venues (for example, Meteora's dynamic AMM) are still not
+decoded; their market data is labeled external and converted from USD only as a
+fallback.
 
 ## 9. The backtest is deterministic and read-only
 
