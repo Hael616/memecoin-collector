@@ -11,6 +11,20 @@ SOLANA_WSS_URL = os.getenv(
     "wss://api.mainnet.solana.com",
 )
 
+
+def parse_endpoint_list(value: str | None) -> tuple[str, ...]:
+    """Parse a comma-separated endpoint list, dropping empty entries."""
+    return tuple(item.strip() for item in (value or "").split(",") if item.strip())
+
+
+SOLANA_RPC_URLS = parse_endpoint_list(os.getenv("SOLANA_RPC_URLS")) or (
+    SOLANA_RPC_URL,
+)
+SOLANA_WSS_URLS = parse_endpoint_list(os.getenv("SOLANA_WSS_URLS")) or (
+    SOLANA_WSS_URL,
+)
+
+
 def parse_wallet_addresses(value: str | None) -> tuple[str, ...]:
     """Parse a comma-separated wallet list, dropping empty entries."""
     return tuple(
@@ -35,6 +49,21 @@ SIGNATURE_BACKFILL_MAX_PER_CYCLE = int(
 )
 RPC_RATE_LIMIT_COOLDOWN_SECONDS = float(
     os.getenv("RPC_RATE_LIMIT_COOLDOWN_SECONDS", "30")
+)
+RPC_PROVIDER_FAILURE_THRESHOLD = max(
+    1, int(os.getenv("RPC_PROVIDER_FAILURE_THRESHOLD", "2"))
+)
+RPC_PROVIDER_UNHEALTHY_SECONDS = float(
+    os.getenv("RPC_PROVIDER_UNHEALTHY_SECONDS", "30")
+)
+RPC_PROVIDER_BUDGET_REQUESTS = max(
+    0, int(os.getenv("RPC_PROVIDER_BUDGET_REQUESTS", "0"))
+)
+RPC_PROVIDER_BUDGET_WINDOW_SECONDS = float(
+    os.getenv("RPC_PROVIDER_BUDGET_WINDOW_SECONDS", "60")
+)
+RPC_HEALTH_CHECK_SECONDS = float(
+    os.getenv("RPC_HEALTH_CHECK_SECONDS", "30")
 )
 FAILED_SIGNATURE_RETRY_SECONDS = float(
     os.getenv("FAILED_SIGNATURE_RETRY_SECONDS", "300")

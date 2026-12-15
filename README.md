@@ -55,6 +55,9 @@ Design invariants:
 - **Raw transactions are stored** before parsing, so replay is possible.
 - **Ingestion is bounded.** A signature queue decouples WebSocket reads from
   RPC/parse work; full-queue drops are counted and recovered by backfill.
+- **RPC providers fail over.** HTTP and WebSocket endpoints are tried in order;
+  rate-limited or failing providers cool down while others continue, and
+  WebSocket failover resubscribes all wallets.
 - **A transaction can belong to several watched wallets.** Trades are keyed by
   `(signature, wallet)`; entries use `entry_key = signature:wallet`.
 - **Reports never print addresses.** Wallets are labeled `wallet_1…N`.
@@ -132,6 +135,10 @@ SIGNATURE_BACKFILL_SECONDS=3
 SIGNATURE_BACKFILL_LIMIT=5
 SIGNATURE_BACKFILL_MAX_PER_CYCLE=10
 ```
+
+Multi-endpoint failover, health checks, and per-provider request budgets use
+`SOLANA_RPC_URLS`, `SOLANA_WSS_URLS`, and the `RPC_PROVIDER_*` settings; see
+[docs/configuration.md](docs/configuration.md#rpc-providers-and-failover).
 
 Structured logs and periodic metric summaries are configured with `LOG_LEVEL`,
 `LOG_FORMAT`, and `METRICS_SUMMARY_SECONDS`; see

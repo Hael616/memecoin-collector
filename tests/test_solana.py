@@ -1,8 +1,18 @@
 import asyncio
 
+import pytest
+
 from app.observability import reset_metrics, snapshot
 from app.sources import solana
+from app.sources.rpc import RpcProviderPool, build_providers, rpc_pool
 from app.sources.solana import get_transaction, get_transaction_with_retries
+
+
+@pytest.fixture(autouse=True)
+def _reset_rpc_pool():
+    rpc_pool.reset()
+    yield
+    rpc_pool.reset()
 
 
 class FakeResponse:
@@ -78,7 +88,7 @@ def test_retries_defer_without_calling_rpc_during_cooldown(monkeypatch):
 
 def test_retries_stop_after_rate_limit_sets_cooldown(monkeypatch):
     reset_metrics()
-    solana._rpc_cooldown_until = 0.0
+    rpc_pool.reset()
 
     class RateLimitedResponse(FakeResponse):
         status_code = 429
@@ -108,12 +118,12 @@ def test_retries_stop_after_rate_limit_sets_cooldown(monkeypatch):
     assert (
         snapshot()["rate_limit_cooldowns{stage=get_transaction}"] == 1
     )
-    solana._rpc_cooldown_until = 0.0
+    rpc_pool.reset()
 
 
 def test_retries_count_retry_attempts(monkeypatch):
     reset_metrics()
-    solana._rpc_cooldown_until = 0.0
+    rpc_pool.reset()
 
     class Client:
         calls = 0
@@ -134,3 +144,30 @@ def test_retries_count_retry_attempts(monkeypatch):
     assert transaction == {"slot": 1}
     assert attempts == 2
     assert snapshot()["rpc_retries"] == 1
+
+
+def test_get_transaction_fails_over_to_secondary_endpoint(monkeypatch):
+    reset_metrics()
+    providers = build_providers(
+        ["https://primary.test", "https://secondary.test"],
+        ["wss://primary.test", "wss://secondary.test"],
+    )
+    pool = RpcProviderPool(providers, failure_threshold=1)
+    calls: list[str] = []
+
+    class Client:
+        async def post(self, url, json, timeout):
+            calls.append(url)
+            if url == "https://primary.test":
+                raise solana.httpx.ConnectError("primary down")
+            return FakeResponse(
+                {"jsonrpc": "2.0", "id": 1, "result": {"slot": 1}}
+            )
+
+    monkeypatch.setattr(solana, "rpc_pool", pool)
+
+    result = asyncio.run(get_transaction("sig", Client()))
+
+    assert result == {"slot": 1}
+    assert calls == ["https://primary.test", "https://secondary.test"]
+    assert providers[0].consecutive_failures == 1

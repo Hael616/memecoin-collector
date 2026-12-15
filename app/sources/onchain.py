@@ -18,7 +18,6 @@ from app.config import (
     RAYDIUM_AMM_PROGRAM_ID,
     RAYDIUM_CLMM_PROGRAM_ID,
     RAYDIUM_CPMM_PROGRAM_ID,
-    SOLANA_RPC_URL,
     WSOL_MINT,
 )
 from app.detection.amm_parser import decode_amm_pool
@@ -36,6 +35,7 @@ from app.detection.raydium_clmm import (
     decode_raydium_clmm_pool,
 )
 from app.detection.raydium_cpmm import decode_raydium_cpmm_pool
+from app.sources.rpc import rpc_pool
 
 LAMPORTS_PER_SOL = Decimal("1000000000")
 PUMP_TOKEN_DECIMALS = 6
@@ -104,9 +104,15 @@ class OnChainTokenStateSource:
                 {"encoding": encoding, "commitment": "confirmed"},
             ],
         }
-        response = await client.post(SOLANA_RPC_URL, json=payload, timeout=10.0)
-        response.raise_for_status()
-        return response.json().get("result", {}).get("value")
+        data = await rpc_pool.request(
+            client, payload, stage="get_account", timeout=10.0
+        )
+        if data is None:
+            return None
+        result = data.get("result")
+        if not isinstance(result, dict):
+            return None
+        return result.get("value")
 
     async def _get_multiple_accounts(
         self,
@@ -124,13 +130,13 @@ class OnChainTokenStateSource:
                 {"encoding": encoding, "commitment": "confirmed"},
             ],
         }
-        try:
-            response = await client.post(
-                SOLANA_RPC_URL, json=payload, timeout=10.0
-            )
-            response.raise_for_status()
-            result = response.json().get("result") or {}
-        except (httpx.HTTPError, ValueError):
+        data = await rpc_pool.request(
+            client, payload, stage="get_multiple_accounts", timeout=10.0
+        )
+        if data is None:
+            return None
+        result = data.get("result") or {}
+        if not isinstance(result, dict):
             return None
         values = result.get("value")
         return values if isinstance(values, list) else None
@@ -155,14 +161,12 @@ class OnChainTokenStateSource:
                 },
             ],
         }
-        try:
-            response = await client.post(
-                SOLANA_RPC_URL, json=payload, timeout=10.0
-            )
-            response.raise_for_status()
-            result = response.json().get("result")
-        except (httpx.HTTPError, ValueError):
+        data = await rpc_pool.request(
+            client, payload, stage="get_program_accounts", timeout=10.0
+        )
+        if data is None:
             return None
+        result = data.get("result")
         return result if isinstance(result, list) else None
 
     async def _get_dexscreener_pairs(

@@ -13,10 +13,10 @@ from app.config import (
     DATABASE_PATH,
     METRICS_SUMMARY_SECONDS,
     OBSERVE_AFTER_SELL,
+    RPC_HEALTH_CHECK_SECONDS,
     SIGNATURE_BACKFILL_LIMIT,
     SIGNATURE_BACKFILL_MAX_PER_CYCLE,
     SIGNATURE_BACKFILL_SECONDS,
-    SOLANA_WSS_URL,
     WALLET_ADDRESS,
     WALLET_ADDRESSES,
 )
@@ -44,6 +44,7 @@ from app.sources.ingest import (
     SignatureIngestQueue,
 )
 from app.sources.market_data import MarketDataLayer
+from app.sources.rpc import connect_websocket, health_check_loop, rpc_pool
 from app.sources.solana import (
     get_recent_signatures,
     get_transaction_with_retries,
@@ -579,6 +580,33 @@ def subscription_requests(wallets: Sequence[str]) -> list[dict]:
     ]
 
 
+async def subscribe_wallets(
+    websocket: Any,
+    wallets: Sequence[str],
+) -> dict[int, str]:
+    """Subscribe to every wallet, keeping the endpoint's subscription map."""
+    subscription_wallets: dict[int, str] = {}
+    for request in subscription_requests(wallets):
+        await websocket.send(json.dumps(request))
+        response = json.loads(await websocket.recv())
+        if response.get("error") is not None:
+            log.warning(
+                "subscription_failed",
+                wallet=wallet_label(request["params"][0]["mentions"][0]),
+                reason="subscription_error",
+                error=str(response["error"])[:160],
+            )
+            continue
+        subscription_id = response.get("result")
+        if isinstance(subscription_id, int):
+            subscription_wallets[subscription_id] = request["params"][0][
+                "mentions"
+            ][0]
+    if not subscription_wallets:
+        raise ValueError("No wallet subscriptions succeeded")
+    return subscription_wallets
+
+
 def make_event_processor(
     *,
     http_client: httpx.AsyncClient,
@@ -621,113 +649,124 @@ async def monitor_wallet():
 
     for connection_attempt in range(3):
         try:
-            async with (
-                httpx.AsyncClient(timeout=10.0) as http_client,
-                websockets.connect(SOLANA_WSS_URL, open_timeout=10) as websocket,
-            ):
-                subscription_wallets: dict[int, str] = {}
-                for request in subscription_requests(wallets):
-                    await websocket.send(json.dumps(request))
-                    response = json.loads(await websocket.recv())
-                    if response.get("error") is not None:
-                        log.warning(
-                            "subscription_failed",
-                            wallet=wallet_label(
-                                request["params"][0]["mentions"][0]
-                            ),
-                            reason="subscription_error",
-                            error=str(response["error"])[:160],
-                        )
-                        continue
-                    subscription_id = response.get("result")
-                    if isinstance(subscription_id, int):
-                        subscription_wallets[subscription_id] = (
-                            request["params"][0]["mentions"][0]
-                        )
-                if not subscription_wallets:
-                    raise ValueError("No wallet subscriptions succeeded")
-                log.info("monitor_started", wallets=len(subscription_wallets))
-                rpc_slots = asyncio.Semaphore(1)
-
-                ingest = SignatureIngestQueue(
-                    make_event_processor(
-                        http_client=http_client,
-                        repository=repository,
-                        market_data=market_data,
-                        observation_tasks=observation_tasks,
-                        active_observations=active_observations,
-                        rpc_slots=rpc_slots,
-                        wallets=wallets,
+            async with httpx.AsyncClient(timeout=10.0) as http_client:
+                websocket, provider = await connect_websocket(rpc_pool)
+                try:
+                    subscription_wallets = await subscribe_wallets(
+                        websocket, wallets
                     )
-                )
-                await ingest.start()
-                backfill_task = None
-                if SIGNATURE_BACKFILL_SECONDS > 0:
-                    backfill_task = asyncio.create_task(
-                        backfill_signatures(
+                    log.info(
+                        "monitor_started",
+                        wallets=len(subscription_wallets),
+                        provider=provider.label,
+                    )
+                    rpc_slots = asyncio.Semaphore(1)
+
+                    ingest = SignatureIngestQueue(
+                        make_event_processor(
                             http_client=http_client,
                             repository=repository,
-                            ingest=ingest,
+                            market_data=market_data,
+                            observation_tasks=observation_tasks,
+                            active_observations=active_observations,
+                            rpc_slots=rpc_slots,
                             wallets=wallets,
                         )
                     )
-                metrics_task = None
-                if METRICS_SUMMARY_SECONDS > 0:
-                    metrics_task = asyncio.create_task(
-                        metrics_reporter(METRICS_SUMMARY_SECONDS)
-                    )
-
-                try:
-                    while True:
-                        message = await websocket.recv()
-                        data = json.loads(message)
-
-                        if "params" not in data:
-                            continue
-
-                        result = data["params"].get("result")
-                        if not result:
-                            continue
-
-                        wallet_address = subscription_wallets.get(
-                            data["params"].get("subscription")
+                    await ingest.start()
+                    backfill_task = None
+                    if SIGNATURE_BACKFILL_SECONDS > 0:
+                        backfill_task = asyncio.create_task(
+                            backfill_signatures(
+                                http_client=http_client,
+                                repository=repository,
+                                ingest=ingest,
+                                wallets=wallets,
+                            )
                         )
-                        if wallet_address is None:
-                            continue
-
-                        value = result.get("value") or {}
-                        if value.get("err") is not None:
-                            continue
-
-                        if not contains_trade_log(value.get("logs")):
-                            continue
-
-                        signature = value.get("signature")
-                        if not signature or ingest.blocked(signature):
-                            continue
-                        event = SignatureEvent(
-                            signature=signature,
-                            received_wall_time=time.time(),
-                            received_monotonic=time.monotonic(),
-                            ingest_mode="wss",
-                            wallet=wallet_address,
+                    metrics_task = None
+                    if METRICS_SUMMARY_SECONDS > 0:
+                        metrics_task = asyncio.create_task(
+                            metrics_reporter(METRICS_SUMMARY_SECONDS)
                         )
-                        if ingest.enqueue(event):
-                            increment("signatures_received", source="wss")
+                    health_task = None
+                    if RPC_HEALTH_CHECK_SECONDS > 0:
+                        health_task = asyncio.create_task(
+                            health_check_loop(
+                                rpc_pool,
+                                http_client,
+                                RPC_HEALTH_CHECK_SECONDS,
+                            )
+                        )
+
+                    try:
+                        while True:
+                            message = await websocket.recv()
+                            data = json.loads(message)
+
+                            if "params" not in data:
+                                continue
+
+                            result = data["params"].get("result")
+                            if not result:
+                                continue
+
+                            wallet_address = subscription_wallets.get(
+                                data["params"].get("subscription")
+                            )
+                            if wallet_address is None:
+                                continue
+
+                            value = result.get("value") or {}
+                            if value.get("err") is not None:
+                                continue
+
+                            if not contains_trade_log(value.get("logs")):
+                                continue
+
+                            signature = value.get("signature")
+                            if not signature or ingest.blocked(signature):
+                                continue
+                            event = SignatureEvent(
+                                signature=signature,
+                                received_wall_time=time.time(),
+                                received_monotonic=time.monotonic(),
+                                ingest_mode="wss",
+                                wallet=wallet_address,
+                            )
+                            if ingest.enqueue(event):
+                                increment("signatures_received", source="wss")
+                    finally:
+                        if backfill_task is not None:
+                            backfill_task.cancel()
+                            await asyncio.gather(
+                                backfill_task, return_exceptions=True
+                            )
+                        if metrics_task is not None:
+                            metrics_task.cancel()
+                            await asyncio.gather(
+                                metrics_task, return_exceptions=True
+                            )
+                        if health_task is not None:
+                            health_task.cancel()
+                            await asyncio.gather(
+                                health_task, return_exceptions=True
+                            )
+                        await ingest.stop()
                 finally:
-                    if backfill_task is not None:
-                        backfill_task.cancel()
-                        await asyncio.gather(backfill_task, return_exceptions=True)
-                    if metrics_task is not None:
-                        metrics_task.cancel()
-                        await asyncio.gather(metrics_task, return_exceptions=True)
-                    await ingest.stop()
-        except TimeoutError:
+                    await websocket.close()
+        except (
+            ConnectionError,
+            OSError,
+            TimeoutError,
+            websockets.WebSocketException,
+        ) as error:
             log.warning(
-                "websocket_timeout",
+                "websocket_retry",
                 attempt=connection_attempt + 1,
                 max_attempts=3,
-                reason="timeout",
+                reason="connection_failed",
+                error=str(error)[:200],
             )
             if connection_attempt == 2:
                 raise

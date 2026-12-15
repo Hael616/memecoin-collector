@@ -9,8 +9,10 @@ All settings are environment variables read through `app/config.py`;
 | --- | --- | --- |
 | `WALLET_ADDRESS` | none | Wallet to monitor (single-wallet shorthand) |
 | `WALLET_ADDRESSES` | none | Comma-separated wallets; falls back to `WALLET_ADDRESS` |
-| `SOLANA_RPC_URL` | `https://api.mainnet.solana.com` | HTTP RPC endpoint |
-| `SOLANA_WSS_URL` | `wss://api.mainnet.solana.com` | WebSocket RPC endpoint |
+| `SOLANA_RPC_URL` | `https://api.mainnet.solana.com` | Primary HTTP RPC endpoint |
+| `SOLANA_WSS_URL` | `wss://api.mainnet.solana.com` | Primary WebSocket endpoint |
+| `SOLANA_RPC_URLS` | none | Comma-separated HTTP endpoints; overrides `SOLANA_RPC_URL` |
+| `SOLANA_WSS_URLS` | none | Comma-separated WebSocket endpoints; overrides `SOLANA_WSS_URL` |
 | `DATABASE_PATH` | `data/memecoin_collector.db` | SQLite database path |
 | `OBSERVATION_SECONDS` | `180` | Total post-entry observation window |
 | `OBSERVATION_INTERVAL_SECONDS` | `10` | Spacing between checkpoints |
@@ -21,6 +23,11 @@ All settings are environment variables read through `app/config.py`;
 | `INGEST_QUEUE_MAXSIZE` | `256` | Maximum pending signatures in the ingest queue |
 | `INGEST_WORKER_COUNT` | `1` | Worker tasks consuming signatures from the queue |
 | `RPC_RATE_LIMIT_COOLDOWN_SECONDS` | `30` | Cooldown after an RPC rate-limit response |
+| `RPC_PROVIDER_FAILURE_THRESHOLD` | `2` | Consecutive failures before a provider is marked unhealthy |
+| `RPC_PROVIDER_UNHEALTHY_SECONDS` | `30` | How long an unhealthy provider is skipped |
+| `RPC_PROVIDER_BUDGET_REQUESTS` | `0` | Per-provider request budget per window; `0` disables |
+| `RPC_PROVIDER_BUDGET_WINDOW_SECONDS` | `60` | Budget window for each provider |
+| `RPC_HEALTH_CHECK_SECONDS` | `30` | Probe interval for unhealthy providers; `0` disables |
 | `FAILED_SIGNATURE_RETRY_SECONDS` | `300` | Delay before retrying a failed fetch |
 | `ONCHAIN_STATE_REFRESH_SECONDS` | `10` | On-chain state refresh interval |
 | `SUPPLEMENTARY_STATE_REFRESH_SECONDS` | `30` | DexScreener/Bitquery refresh interval |
@@ -30,6 +37,26 @@ All settings are environment variables read through `app/config.py`;
 | `LOG_LEVEL` | `INFO` | Minimum log level |
 | `LOG_FORMAT` | `text` | `text` (`event key=value`) or `json` |
 | `METRICS_SUMMARY_SECONDS` | `60` | Periodic counter summary; `0` disables |
+
+## RPC providers and failover
+
+`SOLANA_RPC_URLS` and `SOLANA_WSS_URLS` accept comma-separated endpoints. When
+unset, the single `SOLANA_RPC_URL` / `SOLANA_WSS_URL` is used, preserving the
+original free-tier behavior.
+
+- HTTP requests route through a provider pool. A timeout, transport error, HTTP
+  error, or 429 fails over to the next provider in the same request.
+- A 429 cools down only that provider; other providers remain usable. After
+  `RPC_PROVIDER_FAILURE_THRESHOLD` consecutive failures, a provider is skipped
+  for `RPC_PROVIDER_UNHEALTHY_SECONDS`.
+- `RPC_PROVIDER_BUDGET_REQUESTS` (with `RPC_PROVIDER_BUDGET_WINDOW_SECONDS`)
+  caps requests per provider in a window and fails over when exhausted.
+- Unhealthy providers are probed with `getHealth` every
+  `RPC_HEALTH_CHECK_SECONDS`; healthy providers are not probed.
+- WebSocket connections try providers in order. On failure the collector
+  connects to the next usable endpoint and resubscribes all wallets.
+- Logs and metrics identify providers as `provider_1`, `provider_2`, …; request
+  URLs and API keys are never logged.
 
 ## Observation window
 
@@ -125,9 +152,9 @@ printed.
 Process-local counters and gauges are summarized every
 `METRICS_SUMMARY_SECONDS` as a `metrics_summary` event. Set it to `0` to disable
 the summary. Counters cover received signatures, queue enqueues/dequeues/drops,
-parsed/skipped trades, observed/skipped checkpoints, RPC retries, RPC errors,
-rate-limit cooldowns, and failed transaction tasks. Gauges include the current
-`signature_queue_depth`.
+parsed/skipped trades, observed/skipped checkpoints, RPC retries/errors,
+rate-limit cooldowns, provider failures/rate limits/budgets/health checks, and
+failed transaction tasks. Gauges include the current `signature_queue_depth`.
 
 ## Fomo wallet import
 

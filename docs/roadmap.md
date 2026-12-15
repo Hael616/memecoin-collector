@@ -4,20 +4,9 @@ The collector is useful today, but it is deliberately a research system rather
 than a finished product. These are the next improvements that would matter most,
 roughly in order, with the constraint that each one stays testable offline.
 
-## Near term
+## Next up
 
-### 1. RPC failover and provider abstraction
-
-Support multiple HTTP/WebSocket endpoints with health checks, failover, and
-per-provider rate-limit budgets. Keep the current free-tier behavior as the
-default.
-
-**Acceptance:** a failing primary endpoint fails over without losing live
-subscriptions; failover is covered by a deterministic fake transport.
-
-## Medium term
-
-### 2. Walk-forward and parameter-sweep backtesting
+### 1. Walk-forward and parameter-sweep backtesting
 
 Add train/test splits over time, parameter sweeps, and a summary of sensitivity
 to fees, slippage, and exit rules. Keep the current single-run report as the
@@ -27,7 +16,7 @@ primitive.
 results; swept results are reported with the number of entries per bucket so
 small samples are visible.
 
-### 3. Dockerfile and reproducible demo dataset
+### 2. Dockerfile and reproducible demo dataset
 
 Ship a container image and a small, sanitized fixture database so a reviewer can
 run every report without an RPC endpoint or API key.

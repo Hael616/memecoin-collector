@@ -178,3 +178,19 @@ recovery path exists, and the depth/drop counters make overload visible.
 **Trade-off.** Under sustained overload some live events are processed later by
 backfill instead of in real time. The queue depth gauge and drop/deferred
 counters expose that gap.
+
+## 13. RPC endpoints are interchangeable providers
+
+**Decision.** Configure comma-separated HTTP and WebSocket endpoints. Route RPC
+requests through a provider pool that fails over on errors, timeouts, and 429s;
+apply per-provider cooldowns and optional request budgets; and health-check
+unhealthy providers in the background. WebSocket connections fail over to the
+next usable endpoint and resubscribe all wallets.
+
+**Why.** A single endpoint makes collection depend on one provider's uptime and
+rate limits. Failover keeps live subscriptions and observations running, and
+provider labels keep credentialed URLs out of logs.
+
+**Trade-off.** Multi-provider configuration adds moving parts. The default
+remains one endpoint with the existing free-tier cooldown behavior, so nothing
+changes until extra endpoints or budgets are configured.
