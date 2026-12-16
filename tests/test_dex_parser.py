@@ -209,6 +209,73 @@ def test_direct_dex_summary_matches_trade_contract():
     assert summary["pool_address"] is None
 
 
+def test_direct_dex_buy_reconstructs_ownerless_wallet_token_account():
+    transaction = build_transaction(
+        native_delta_lamports=-(1_500_000_000 + FEE_LAMPORTS)
+    )
+    for entry in (
+        transaction["meta"]["preTokenBalances"]
+        + transaction["meta"]["postTokenBalances"]
+    ):
+        entry.pop("owner", None)
+    transaction["message"]["instructions"] = [
+        {
+            "programId": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+            "parsed": {
+                "type": "createIdempotent",
+                "info": {
+                    "account": "wallet-token-account",
+                    "mint": MINT,
+                    "wallet": WALLET,
+                },
+            },
+        }
+    ]
+
+    trade = get_dex_trade(transaction, WALLET)
+
+    assert trade is not None
+    assert trade["side"] == "buy"
+    assert trade["mint"] == MINT
+    assert trade["token_amount"] == Decimal("2000")
+
+
+def test_direct_dex_sell_reconstructs_ownerless_source_from_authority():
+    transaction = build_transaction(
+        wallet_tokens={MINT: (2_000_000_000, 0, TOKEN_DECIMALS)},
+        native_delta_lamports=3_000_000_000 - FEE_LAMPORTS,
+    )
+    for entry in (
+        transaction["meta"]["preTokenBalances"]
+        + transaction["meta"]["postTokenBalances"]
+    ):
+        entry.pop("owner", None)
+    transaction["message"]["instructions"] = [
+        {
+            "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            "parsed": {
+                "type": "transferChecked",
+                "info": {
+                    "source": "wallet-token-account",
+                    "destination": "dex-pool",
+                    "authority": WALLET,
+                    "mint": MINT,
+                    "tokenAmount": {
+                        "amount": "2000000000",
+                        "decimals": TOKEN_DECIMALS,
+                    },
+                },
+            },
+        }
+    ]
+
+    trade = get_dex_trade(transaction, WALLET)
+
+    assert trade is not None
+    assert trade["side"] == "sell"
+    assert trade["token_amount"] == Decimal("-2000")
+
+
 @pytest.mark.parametrize(
     ("program_id", "name"),
     [

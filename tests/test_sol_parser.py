@@ -639,3 +639,72 @@ def test_amm_buy_with_wrapped_sol_transfer_checked_is_detected():
     assert summary["pool_address"] == pool
     assert summary["post_trade_state"]["price_sol"] == Decimal("0.000002")
     assert summary["post_trade_state"]["liquidity_sol"] == Decimal("4")
+
+
+def test_pumpfun_buy_reconstructs_ownerless_token_account_from_creation():
+    wallet = "ownerless-wallet"
+    mint = "ownerless-mint"
+    transaction = {
+        "blockTime": 1_710_000_000,
+        "meta": {
+            "logMessages": ["Program log: Instruction: BuyV2"],
+            "innerInstructions": [
+                {
+                    "instructions": [
+                        {
+                            "parsed": {
+                                "type": "transfer",
+                                "info": {
+                                    "source": wallet,
+                                    "destination": "curve-account",
+                                    "lamports": 1_200_000_000,
+                                },
+                            }
+                        }
+                    ]
+                }
+            ],
+            "postTokenBalances": [
+                {
+                    "mint": mint,
+                    "accountIndex": 4,
+                    "uiTokenAmount": {
+                        "amount": "1000000000",
+                        "decimals": 6,
+                    },
+                }
+            ],
+            "preTokenBalances": [],
+        },
+        "message": {
+            "accountKeys": [
+                wallet,
+                "pump-program",
+                "curve-account",
+                "fee-account",
+                "wallet-token-account",
+            ],
+            "instructions": [
+                {
+                    "programId": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+                    "parsed": {
+                        "type": "createIdempotent",
+                        "info": {
+                            "account": "wallet-token-account",
+                            "mint": mint,
+                            "wallet": wallet,
+                        },
+                    },
+                }
+            ],
+        },
+    }
+
+    summary = get_trade_summary(transaction, wallet, signature="pump-route")
+
+    assert summary is not None
+    assert summary["side"] == "buy"
+    assert summary["mint"] == mint
+    assert summary["sol_amount"] == 1.2
+    assert summary["token_amount"] == 1000.0
+    assert summary["token_decimals"] == 6

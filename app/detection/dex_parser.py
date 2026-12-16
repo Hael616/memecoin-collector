@@ -22,6 +22,7 @@ from app.config import (
     WSOL_MINT,
 )
 from app.detection.base58 import base58_decode
+from app.detection.token_accounts import account_keys, wallet_token_deltas
 
 LAMPORTS_PER_SOL = Decimal("1000000000")
 
@@ -47,15 +48,6 @@ def _message(transaction: dict[str, Any]) -> dict[str, Any]:
     return transaction.get("message") or inner.get("message") or {}
 
 
-def _account_keys(transaction: dict[str, Any]) -> list[str]:
-    keys: list[str] = []
-    for key in _message(transaction).get("accountKeys") or []:
-        public_key = key.get("pubkey") if isinstance(key, dict) else key
-        if public_key:
-            keys.append(str(public_key))
-    return keys
-
-
 def _instruction_program_id(
     instruction: dict[str, Any], keys: list[str]
 ) -> str | None:
@@ -71,7 +63,7 @@ def _instruction_program_id(
 def _iter_instructions(
     transaction: dict[str, Any],
 ) -> list[tuple[dict[str, Any], str | None]]:
-    keys = _account_keys(transaction)
+    keys = account_keys(transaction)
     message = _message(transaction)
     results: list[tuple[dict[str, Any], str | None]] = []
     for instruction in message.get("instructions") or []:
@@ -163,62 +155,10 @@ def _has_swap_evidence(
     return False
 
 
-def _raw_amount(item: dict[str, Any]) -> int:
-    try:
-        return int((item.get("uiTokenAmount") or {}).get("amount", 0))
-    except (TypeError, ValueError):
-        return 0
-
-
-def _decimals(item: dict[str, Any]) -> int:
-    try:
-        return int((item.get("uiTokenAmount") or {}).get("decimals", 0))
-    except (TypeError, ValueError):
-        return 0
-
-
-def _wallet_token_deltas(
-    transaction: dict[str, Any], wallet_address: str
-) -> dict[str, tuple[int, int]]:
-    meta = transaction.get("meta") or {}
-    pre_amounts: dict[tuple[Any, str], int] = {}
-    post_amounts: dict[tuple[Any, str], int] = {}
-    decimals_by_mint: dict[str, int] = {}
-
-    for item in meta.get("preTokenBalances") or []:
-        if item.get("owner") != wallet_address:
-            continue
-        mint = item.get("mint")
-        if not mint:
-            continue
-        pre_amounts[(item.get("accountIndex"), mint)] = _raw_amount(item)
-        decimals_by_mint[mint] = _decimals(item)
-
-    for item in meta.get("postTokenBalances") or []:
-        if item.get("owner") != wallet_address:
-            continue
-        mint = item.get("mint")
-        if not mint:
-            continue
-        post_amounts[(item.get("accountIndex"), mint)] = _raw_amount(item)
-        decimals_by_mint[mint] = _decimals(item)
-
-    deltas: dict[str, int] = {}
-    for key in set(pre_amounts) | set(post_amounts):
-        delta = post_amounts.get(key, 0) - pre_amounts.get(key, 0)
-        if delta:
-            deltas[key[1]] = deltas.get(key[1], 0) + delta
-    return {
-        mint: (delta, decimals_by_mint.get(mint, 0))
-        for mint, delta in deltas.items()
-        if delta
-    }
-
-
 def _native_balance_delta(
     transaction: dict[str, Any], wallet_address: str
 ) -> int:
-    keys = _account_keys(transaction)
+    keys = account_keys(transaction)
     try:
         wallet_index = keys.index(wallet_address)
     except ValueError:
@@ -245,7 +185,7 @@ def get_dex_trade(
     if not _has_swap_evidence(transaction, dex_program_ids):
         return None
 
-    token_deltas = _wallet_token_deltas(transaction, wallet_address)
+    token_deltas = wallet_token_deltas(transaction, wallet_address)
     if not token_deltas:
         return None
 
@@ -266,7 +206,7 @@ def get_dex_trade(
     )
     native_delta = _native_balance_delta(transaction, wallet_address)
     fee_lamports = max(int(meta.get("fee") or 0), 0)
-    keys = _account_keys(transaction)
+    keys = account_keys(transaction)
     fee_payer = keys[0] if keys else None
     # Net SOL wealth change from the swap alone: native SOL plus any WSOL
     # token balance, adding back the network fee only when this wallet paid it.

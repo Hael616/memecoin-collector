@@ -252,3 +252,30 @@ separated from the swap, and there is no decoded post-trade pool state. Entry
 snapshots therefore use the transaction fill price and fetch market cap and
 liquidity from the first verified pool refresh; ambiguous routes are skipped
 rather than guessed.
+
+## 17. Wallet token accounts are reconstructed across owned accounts
+
+**Decision.** Reconstruct wallet token deltas through a shared
+`wallet_token_deltas` helper used by both Pump.fun/PumpSwap and direct-DEX
+detection. It maps RPC `preTokenBalances`/`postTokenBalances` account indices to
+full account keys (including lookup-loaded addresses), sums each mint across all
+wallet-owned accounts, and treats explicit RPC owners as authoritative. When an
+owner is missing, infer it from token-account initialization, associated-token-
+account creation, close-account ownership, or a transfer/burn authority. If an
+owned non-WSOL account is absent from the RPC balance arrays, reconstruct its
+net change from parsed transfer/mint/burn flows. Skip conflicting owners/mints,
+unattributed accounts, and WSOL instruction-flow fallback.
+
+**Why.** Aggregator routes create and close temporary token accounts and some
+RPC responses omit owners. Relying on a single owner-tagged entry, or falling
+back to a transaction-wide single-mint guess, can misread trade direction or
+amounts when pool vaults and intermediate accounts also move tokens. Ownership
+inference keeps the result tied to evidence from the transaction while allowing
+replay and live collection to share one deterministic implementation.
+
+**Trade-off.** An arbitrary pre-existing account with no RPC owner and no
+creation/initialization/authority signal cannot be attributed and is skipped
+instead of guessed. Instruction-flow fallback is only for non-WSOL accounts
+absent from RPC balances, because temporary wrapped-SOL accounts receive a
+`syncNative` credit that is not a token transfer and would double-count native
+SOL settlement; such routes rely on the wallet's native SOL delta.

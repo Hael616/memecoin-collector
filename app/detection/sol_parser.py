@@ -15,10 +15,11 @@ from app.detection.pump_event import (
     parse_trade_events,
     trade_event_state,
 )
+from app.detection.token_accounts import wallet_token_deltas
 
 LAMPORTS_PER_SOL = 1_000_000_000
 PUMP_PROGRAM_IDS = {PUMP_PROGRAM_ID, PUMP_AMM_PROGRAM_ID}
-PARSER_VERSION = "2"
+PARSER_VERSION = "3"
 
 
 def lamports_to_sol(lamports: int) -> Decimal:
@@ -233,12 +234,10 @@ def _get_token_mint(
     if not pre_balances and not post_balances:
         return None
 
-    deltas = _get_token_balance_deltas(
-        pre_balances, post_balances, wallet_address, owned_only=True
-    )
+    deltas = wallet_token_deltas(transaction, wallet_address)
     candidates = {
         mint
-        for mint, delta in deltas.items()
+        for mint, (delta, _decimals) in deltas.items()
         if mint != WSOL_MINT
         and ((direction == "buy" and delta > 0) or (direction == "sell" and delta < 0))
     }
@@ -575,24 +574,32 @@ def get_trade_summary(
     meta = transaction.get("meta") or {}
     pre_balances = meta.get("preTokenBalances") or []
     post_balances = meta.get("postTokenBalances") or []
-    deltas = _get_token_balance_deltas(
-        pre_balances, post_balances, wallet_address, owned_only=True
-    )
-    if trade["token_mint"] not in deltas:
-        deltas = _get_token_balance_deltas(
-            pre_balances, post_balances, wallet_address, owned_only=False
-        )
-    raw_delta = deltas.get(trade["token_mint"], 0)
     balance_items = [
         item
         for item in post_balances + pre_balances
         if item.get("mint") == trade["token_mint"]
     ]
-    decimals = (
-        int((balance_items[0].get("uiTokenAmount") or {}).get("decimals", 0))
-        if balance_items
-        else 0
-    )
+    delta_decimals = None
+    wallet_deltas = wallet_token_deltas(transaction, wallet_address)
+    if trade["token_mint"] in wallet_deltas:
+        raw_delta, delta_decimals = wallet_deltas[trade["token_mint"]]
+    else:
+        deltas = _get_token_balance_deltas(
+            pre_balances, post_balances, wallet_address, owned_only=True
+        )
+        if trade["token_mint"] not in deltas:
+            deltas = _get_token_balance_deltas(
+                pre_balances, post_balances, wallet_address, owned_only=False
+            )
+        raw_delta = deltas.get(trade["token_mint"], 0)
+    if balance_items:
+        decimals = int(
+            (balance_items[0].get("uiTokenAmount") or {}).get("decimals", 0)
+        )
+    elif delta_decimals is not None:
+        decimals = delta_decimals
+    else:
+        decimals = 0
     delta = Decimal(raw_delta) / (Decimal(10) ** Decimal(decimals))
 
     event = trade.get("trade_event")

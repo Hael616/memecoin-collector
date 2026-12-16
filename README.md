@@ -75,6 +75,10 @@ Design invariants:
 - **Direct-DEX swaps are detected from on-chain wallet balance changes** on
   Raydium AMM v4/CPMM/CLMM, Meteora DLMM, and Orca Whirlpool; ambiguous
   token-to-token and multi-mint swaps are skipped.
+- **Token-account ownership is reconstructed natively.** Wallet balances sum
+  every owned token account, infer missing owners from token/ATA instructions,
+  and use parsed token flows when an owned temporary account is absent from RPC
+  balance entries; unknown owners are skipped rather than guessed.
 - **Pools are decoded on-chain** for PumpSwap, Raydium AMM v4/CPMM/CLMM,
   Meteora DLMM, and Orca Whirlpool; other venues use labeled external fallback.
   Pool discovery also runs for direct-DEX entries without a curve account.
@@ -240,6 +244,10 @@ migrated on open.
 - Direct-DEX entry snapshots use the transaction fill price; market cap and
   liquidity come from the first available on-chain pool refresh (or labeled
   external fallback), not a decoded post-trade pool state in the transaction.
+- Token-account ownership inference requires an explicit RPC owner or a parsed
+  initialization/creation/close/transfer-authority signal; accounts with no
+  ownership evidence are ignored. Instruction-flow fallback does not synthesize
+  WSOL deltas because `syncNative` credits are not token transfers.
 - On-chain pool state covers PumpSwap, Raydium AMM v4/CPMM/CLMM, Meteora DLMM,
   and Orca Whirlpool. Other venues fall back to external USD converted to SOL
   and labeled `external_usd/sol`.

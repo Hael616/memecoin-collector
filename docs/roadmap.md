@@ -6,8 +6,6 @@ roughly in order, with the constraint that each one stays testable offline.
 
 ## Longer term
 
-- Native token-account balance reconstruction for wallets whose trades route
-  through temporary accounts.
 - Multi-venue round-trip detection across graduation (curve fill to pool exit).
 - Configurable observation horizons per entry rather than one global window.
 - A read-only API layer over the reports for a dashboard.
