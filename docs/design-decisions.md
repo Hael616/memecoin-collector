@@ -210,3 +210,17 @@ authoritative.
 **Trade-off.** Selection is in-sample per fold and limited to the observed
 entry and checkpoint windows. Results are research evidence, not a prediction
 of future performance.
+
+## 15. Demo reports are hermetic and use synthetic data
+
+**Decision.** Commit a small sanitized SQLite fixture and run every report
+through `python -m app.demo`, which discovers its wallets from the fixture
+rather than `.env` and works on a temporary copy. The Docker image runs this
+command with no RPC endpoint, API key, or `.env` file.
+
+**Why.** A reviewer can verify every report path offline, and credentials never
+enter the image or demo output. Running on a copy keeps the tracked fixture
+immutable and works even when the fixture is mounted read-only.
+
+**Trade-off.** The fixture is synthetic and only exercises report code, not
+live collection. Live validation still requires a soak against real wallets.

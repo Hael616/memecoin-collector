@@ -14,6 +14,7 @@ All settings are environment variables read through `app/config.py`;
 | `SOLANA_RPC_URLS` | none | Comma-separated HTTP endpoints; overrides `SOLANA_RPC_URL` |
 | `SOLANA_WSS_URLS` | none | Comma-separated WebSocket endpoints; overrides `SOLANA_WSS_URL` |
 | `DATABASE_PATH` | `data/memecoin_collector.db` | SQLite database path |
+| `DEMO_DATABASE_PATH` | `fixtures/demo_collector.db` | Sanitized demo database path |
 | `OBSERVATION_SECONDS` | `180` | Total post-entry observation window |
 | `OBSERVATION_INTERVAL_SECONDS` | `10` | Spacing between checkpoints |
 | `OBSERVE_AFTER_SELL` | `1` | Keep observing the token after the wallet sells |

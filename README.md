@@ -38,6 +38,28 @@ python -m app.main
 The monitor subscribes over WebSocket and logs trade events until `Ctrl+C`.
 Never commit `.env`.
 
+## Demo data and Docker
+
+Run every report without an RPC endpoint or API key using the sanitized fixture
+database:
+
+```bash
+python scripts/build_demo_db.py --output fixtures/demo_collector.db
+python -m app.demo --database fixtures/demo_collector.db
+```
+
+Or build and run the container:
+
+```bash
+docker build -t memecoin-collector .
+docker run --rm memecoin-collector
+```
+
+The demo prints wallet table/performance, positions, intelligence, post-entry
+performance, and backtest reports. All fixture wallets are synthetic and labeled
+`wallet_1…N`. The tracked fixture is never modified; the demo runs against a
+temporary copy. Use `--output-dir` to write `all_reports.md`.
+
 ## How it works
 
 ```text
@@ -88,6 +110,7 @@ Collector:
 | `python -m app.database.reset [--yes]` | Clear rows, keep the schema |
 | `python -m app.sources.fomo --file wallets.json` | Import Fomo wallets |
 | `python -m app.sources.fomo --list` | List registered wallets without addresses |
+| `python -m app.demo` | Print all reports from the sanitized fixture database |
 
 Reports accept `--json` and `--database`. Most also accept `--wallet`;
 `wallet_table` always covers every configured wallet.
@@ -190,6 +213,9 @@ migrated on open.
 | `app/analytics/` | Wallet PnL, positions, intelligence |
 | `app/strategy/` | Deterministic backtesting, parameter sweeps, walk-forward |
 | `docs/` | Brief, configuration, design decisions, roadmap |
+| `fixtures/` | Sanitized demo database and parser fixtures |
+| `scripts/` | Demo database builder |
+| `Dockerfile` | Self-contained demo image running all reports offline |
 
 ## Limitations
 

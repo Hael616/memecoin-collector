@@ -11,3 +11,4 @@ htmlcov/
 data/
 *.db
 *.db-*
+!fixtures/demo_collector.db

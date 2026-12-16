@@ -4,16 +4,6 @@ The collector is useful today, but it is deliberately a research system rather
 than a finished product. These are the next improvements that would matter most,
 roughly in order, with the constraint that each one stays testable offline.
 
-## Next up
-
-### 1. Dockerfile and reproducible demo dataset
-
-Ship a container image and a small, sanitized fixture database so a reviewer can
-run every report without an RPC endpoint or API key.
-
-**Acceptance:** `docker build` plus one command produces the wallet performance,
-positions, intelligence, performance, and backtest reports from fixture data.
-
 ## Longer term
 
 - Native token-account balance reconstruction for wallets whose trades route
