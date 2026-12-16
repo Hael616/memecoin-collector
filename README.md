@@ -193,8 +193,9 @@ migrated on open.
 
 ## Limitations
 
-- Detects Pump.fun, PumpSwap, Raydium AMM v4, and Raydium CPMM trades. Other
-  venues are not detected as trades.
+- Detects Pump.fun and PumpSwap trades. Raydium AMM v4/CPMM/CLMM, Meteora DLMM,
+  and Orca Whirlpool pools are decoded for post-graduation market data, but
+  trades executed directly on those venues are not yet classified as trades.
 - Token-to-token swaps without SOL settlement are skipped.
 - On-chain pool state covers PumpSwap, Raydium AMM v4/CPMM/CLMM, Meteora DLMM,
   and Orca Whirlpool. Other venues fall back to external USD converted to SOL
