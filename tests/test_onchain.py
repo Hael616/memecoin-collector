@@ -668,6 +668,21 @@ def test_completed_curve_falls_back_to_raydium_amm_pool():
     assert source._pool_protocols[AMM_BASE_MINT] == "raydium_amm"
 
 
+def test_direct_dex_state_discovers_pool_without_curve_candidate():
+    client = _RaydiumClient()
+    source = OnChainTokenStateSource()
+
+    state = asyncio.run(source.get_state(AMM_BASE_MINT, client, []))
+
+    assert state is not None
+    assert state["amm_pool"] == RAYDIUM_POOL
+    assert state["price_sol"] == Decimal("0.000002")
+    assert state["liquidity_sol"] == Decimal("4")
+    assert state["raw_reference"]["protocol"] == "raydium_amm"
+    assert "bonding_curve_complete" not in state
+    assert source._pool_protocols[AMM_BASE_MINT] == "raydium_amm"
+
+
 def build_cpmm_pool() -> bytes:
     data = bytearray(CPMM_MIN_POOL_SIZE)
     data[TOKEN_0_VAULT_OFFSET : TOKEN_0_VAULT_OFFSET + 32] = base58_decode(

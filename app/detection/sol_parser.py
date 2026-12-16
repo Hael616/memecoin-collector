@@ -9,6 +9,7 @@ from app.detection.amm_parser import (
     amm_spendable_quote_in,
     find_amm_pool_accounts,
 )
+from app.detection.dex_parser import get_dex_trade
 from app.detection.pump_event import (
     PumpTradeEvent,
     parse_trade_events,
@@ -17,7 +18,7 @@ from app.detection.pump_event import (
 
 LAMPORTS_PER_SOL = 1_000_000_000
 PUMP_PROGRAM_IDS = {PUMP_PROGRAM_ID, PUMP_AMM_PROGRAM_ID}
-PARSER_VERSION = "1"
+PARSER_VERSION = "2"
 
 
 def lamports_to_sol(lamports: int) -> Decimal:
@@ -546,7 +547,30 @@ def get_trade_summary(
 ) -> dict | None:
     trade = get_pumpfun_trade(transaction, wallet_address)
     if trade is None:
-        return None
+        dex_trade = get_dex_trade(transaction, wallet_address)
+        if dex_trade is None:
+            return None
+        return {
+            "signature": signature or transaction.get("signature") or "",
+            "timestamp": (
+                timestamp if timestamp is not None else transaction.get("blockTime")
+            ),
+            "wallet": wallet_address,
+            "side": dex_trade["side"],
+            "mint": dex_trade["mint"],
+            "sol_amount": float(dex_trade["sol_amount"]),
+            "gross_sol": float(dex_trade["sol_amount"]),
+            # Direct-DEX protocol fees are embedded in the observed SOL
+            # settlement, so no separate fee component is fabricated.
+            "fee_sol": 0.0,
+            "net_sol": float(dex_trade["sol_amount"]),
+            "tx_fee_sol": float(dex_trade["tx_fee_sol"]),
+            "token_amount": float(dex_trade["token_amount"]),
+            "token_decimals": dex_trade["token_decimals"],
+            "program": dex_trade["program"],
+            "post_trade_state": None,
+            "pool_address": None,
+        }
 
     meta = transaction.get("meta") or {}
     pre_balances = meta.get("preTokenBalances") or []

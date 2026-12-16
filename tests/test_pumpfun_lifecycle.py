@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.config import ORCA_WHIRLPOOL_PROGRAM_ID, RAYDIUM_AMM_PROGRAM_ID
 from app.observability import reset_metrics, set_wallet_labels, snapshot
 from app.sources import pumpfun
 from app.sources.ingest import SignatureIngestQueue
@@ -186,6 +187,12 @@ def test_format_timestamp():
 def test_contains_trade_log():
     assert pumpfun.contains_trade_log(["Program log: Instruction: BuyV2"])
     assert pumpfun.contains_trade_log(["Program log: Instruction: Sell"])
+    assert pumpfun.contains_trade_log(
+        [f"Program {RAYDIUM_AMM_PROGRAM_ID} invoke [1]"]
+    )
+    assert pumpfun.contains_trade_log(
+        [f"Program {ORCA_WHIRLPOOL_PROGRAM_ID} invoke [1]"]
+    )
     assert not pumpfun.contains_trade_log(["Program log: Instruction: Transfer"])
     assert not pumpfun.contains_trade_log(None)
 

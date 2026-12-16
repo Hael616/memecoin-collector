@@ -36,6 +36,9 @@ look-ahead bias and keeps entry price and fill basis consistent.
 **Trade-off.** Snapshot construction is coupled to each venue's account layout,
 so every new DEX needs its own decoder and fixture tests. The alternative
 (a generic "read the pool afterwards" path) would be simpler but wrong.
+Direct-DEX swaps keep the fill price from the transaction but do not decode a
+post-trade pool state, so their market cap/liquidity use the first available
+pool refresh and are labeled with that provenance.
 
 ## 3. Observation checkpoints are scheduled against target time
 
@@ -224,3 +227,28 @@ immutable and works even when the fixture is mounted read-only.
 
 **Trade-off.** The fixture is synthetic and only exercises report code, not
 live collection. Live validation still requires a soak against real wallets.
+
+## 16. Direct-DEX trades are inferred from wallet balance settlement
+
+**Decision.** After Pump.fun/PumpSwap detection fails, classify direct swaps on
+Raydium AMM v4/CPMM/CLMM, Meteora DLMM, and Orca Whirlpool when a supported DEX
+is invoked with swap evidence and the wallet's token balance moves one non-WSOL
+mint opposite its net SOL wealth change (native SOL delta plus WSOL token
+delta, adding back the network fee only when that wallet was the fee payer).
+Store the observed settlement as both `gross_sol` and `net_sol`, set
+`fee_sol=0`, record the network fee in `tx_fee_sol`, and keep the signed token
+delta. Reject failed transactions, non-swap invocations, zero-SOL settlement,
+and multi-mint or token-to-token routes.
+
+**Why.** These venues do not expose a common normalized trade event across all
+instruction versions and aggregator routes, but wallet balance changes are
+on-chain evidence accessible from the transaction itself. Reusing the single
+`get_trade_summary` contract makes direct swaps flow through replay, entries,
+positions, analytics, and backtests without a parallel pipeline.
+
+**Trade-off.** Embedded protocol fees are inside the observed SOL settlement
+and cannot be itemized, same-transaction native transfers or rent are not
+separated from the swap, and there is no decoded post-trade pool state. Entry
+snapshots therefore use the transaction fill price and fetch market cap and
+liquidity from the first verified pool refresh; ambiguous routes are skipped
+rather than guessed.

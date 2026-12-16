@@ -26,6 +26,7 @@ from app.detection.amm_parser import (
     apply_quote_price_sol,
     apply_virtual_quote_reserves,
 )
+from app.detection.dex_parser import DEX_PROGRAMS
 from app.detection.sol_parser import PARSER_VERSION, get_trade_summary
 from app.models.trade import Trade
 from app.observability import (
@@ -87,9 +88,16 @@ def contains_trade_log(logs: list[str] | None) -> bool:
         "Instruction: SellV2",
         "Instruction: SellExactQuoteIn",
     )
-    return any(
+    log_lines = logs or []
+    if any(
         any(instruction in log for instruction in trade_instructions)
-        for log in logs or []
+        for log in log_lines
+    ):
+        return True
+    return any(
+        f"Program {program_id} invoke" in log
+        for log in log_lines
+        for program_id in DEX_PROGRAMS
     )
 
 

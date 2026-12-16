@@ -69,9 +69,15 @@ wallet -> WSS/RPC -> parse -> detect -> entry snapshot -> checkpoints -> positio
 Design invariants:
 
 - **SOL is canonical.** USD is optional enrichment and is always labeled.
-- **Entry state comes from the trade transaction**, not a later pool read.
+- **Pump.fun and PumpSwap entry state comes from the trade transaction**, not a
+  later pool read. Direct-DEX swaps take fill price from the transaction and
+  non-fill state from the first available pool refresh.
+- **Direct-DEX swaps are detected from on-chain wallet balance changes** on
+  Raydium AMM v4/CPMM/CLMM, Meteora DLMM, and Orca Whirlpool; ambiguous
+  token-to-token and multi-mint swaps are skipped.
 - **Pools are decoded on-chain** for PumpSwap, Raydium AMM v4/CPMM/CLMM,
   Meteora DLMM, and Orca Whirlpool; other venues use labeled external fallback.
+  Pool discovery also runs for direct-DEX entries without a curve account.
 - **Checkpoints are append-only** and scheduled at target times; late ones are
   skipped rather than relabeled.
 - **Raw transactions are stored** before parsing, so replay is possible.
@@ -91,13 +97,18 @@ Design invariants:
 | `price_sol` | SOL per token, from curve or pool reserves |
 | `market_cap_sol` | supply × `price_sol` |
 | `liquidity_sol` | effective SOL-side reserves |
-| `gross_sol` | swap value before Pump.fun fees |
-| `fee_sol` | Pump.fun protocol + creator fees |
-| `net_sol` | after Pump.fun fees |
+| `gross_sol` | swap value before separately itemized Pump.fun fees |
+| `fee_sol` | Pump.fun protocol + creator fees; `0` for direct-DEX swaps |
+| `net_sol` | after separately itemized Pump.fun fees |
 | `tx_fee_sol` | Solana network fee |
 
 Buys cost `gross_sol + tx_fee_sol`; sells credit `net_sol - tx_fee_sol`.
-Temporary ATA rent is excluded. USD values are optional and labeled.
+For direct-DEX swaps, embedded protocol fees stay inside the observed SOL
+settlement, so `gross_sol == net_sol` and `fee_sol` is `0`; the swap amount is
+derived from the wallet's native SOL and WSOL balance changes. Temporary ATA
+rent is excluded for Pump.fun/PumpSwap flows; direct-DEX balance deltas cannot
+separate same-transaction native transfers or rent. USD values are optional and
+labeled.
 
 ## Commands
 
@@ -219,10 +230,16 @@ migrated on open.
 
 ## Limitations
 
-- Detects Pump.fun and PumpSwap trades. Raydium AMM v4/CPMM/CLMM, Meteora DLMM,
-  and Orca Whirlpool pools are decoded for post-graduation market data, but
-  trades executed directly on those venues are not yet classified as trades.
-- Token-to-token swaps without SOL settlement are skipped.
+- Detects Pump.fun and PumpSwap trades from protocol events/instructions, and
+  direct SOL swaps on Raydium AMM v4/CPMM/CLMM, Meteora DLMM, and Orca
+  Whirlpool from wallet balance changes.
+- Token-to-token swaps without SOL settlement and multi-mint or otherwise
+  ambiguous swaps are skipped. Direct-DEX amounts are net wallet balance
+  changes, so embedded protocol fees are not itemized and same-transaction
+  native transfers or rent are not decomposed.
+- Direct-DEX entry snapshots use the transaction fill price; market cap and
+  liquidity come from the first available on-chain pool refresh (or labeled
+  external fallback), not a decoded post-trade pool state in the transaction.
 - On-chain pool state covers PumpSwap, Raydium AMM v4/CPMM/CLMM, Meteora DLMM,
   and Orca Whirlpool. Other venues fall back to external USD converted to SOL
   and labeled `external_usd/sol`.

@@ -1053,6 +1053,23 @@ class OnChainTokenStateSource:
             mint, pool_address, client, metadata
         )
 
+    async def _find_supported_pool(
+        self, mint: str, client: httpx.AsyncClient
+    ) -> tuple[str | None, str | None]:
+        finders = (
+            (self.find_pump_amm_pool, "pumpswap"),
+            (self.find_raydium_amm_pool, "raydium_amm"),
+            (self.find_raydium_cpmm_pool, "raydium_cpmm"),
+            (self.find_raydium_clmm_pool, "raydium_clmm"),
+            (self.find_meteora_dlmm_pool, "meteora_dlmm"),
+            (self.find_orca_pool, "orca_whirlpool"),
+        )
+        for finder, default_protocol in finders:
+            pool = await finder(mint, client)
+            if pool:
+                return pool, self._pool_protocols.get(mint, default_protocol)
+        return None, None
+
     async def get_state(
         self,
         mint: str,
@@ -1120,42 +1137,10 @@ class OnChainTokenStateSource:
                     state["market_cap_sol"] = total_supply_ui * state["price_sol"]
 
             if state["bonding_curve_complete"]:
-                pool_address = await self.find_pump_amm_pool(mint, client)
-                protocol = "pumpswap"
-                if pool_address is None:
-                    pool_address = await self.find_raydium_amm_pool(
-                        mint, client
-                    )
-                    protocol = self._pool_protocols.get(
-                        mint, "raydium_amm"
-                    )
-                if pool_address is None:
-                    pool_address = await self.find_raydium_cpmm_pool(
-                        mint, client
-                    )
-                    protocol = self._pool_protocols.get(
-                        mint, "raydium_cpmm"
-                    )
-                if pool_address is None:
-                    pool_address = await self.find_raydium_clmm_pool(
-                        mint, client
-                    )
-                    protocol = self._pool_protocols.get(
-                        mint, "raydium_clmm"
-                    )
-                if pool_address is None:
-                    pool_address = await self.find_meteora_dlmm_pool(
-                        mint, client
-                    )
-                    protocol = self._pool_protocols.get(
-                        mint, "meteora_dlmm"
-                    )
-                if pool_address is None:
-                    pool_address = await self.find_orca_pool(mint, client)
-                    protocol = self._pool_protocols.get(
-                        mint, "orca_whirlpool"
-                    )
-                if pool_address:
+                pool_address, protocol = await self._find_supported_pool(
+                    mint, client
+                )
+                if pool_address is not None and protocol is not None:
                     self._selected_pools[mint] = pool_address
                     self._pool_protocols[mint] = protocol
                     amm_state = await self._get_pool_state_by_protocol(
@@ -1196,4 +1181,19 @@ class OnChainTokenStateSource:
                 }
                 self._selected_accounts[mint] = address
                 return state
+
+        # No Pump.fun curve account was present in the transaction candidates,
+        # which is normal for a direct DEX swap after graduation. Try verified
+        # pool discovery so checkpoints still receive on-chain SOL state.
+        pool_address, protocol = await self._find_supported_pool(mint, client)
+        if pool_address is not None and protocol is not None:
+            self._selected_pools[mint] = pool_address
+            self._pool_protocols[mint] = protocol
+            amm_state = await self._get_pool_state_by_protocol(
+                protocol, mint, pool_address, client, metadata
+            )
+            if amm_state is not None:
+                return amm_state
+            self._selected_pools.pop(mint, None)
+            self._pool_protocols.pop(mint, None)
         return None
