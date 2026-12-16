@@ -79,6 +79,10 @@ Design invariants:
   every owned token account, infer missing owners from token/ATA instructions,
   and use parsed token flows when an owned temporary account is absent from RPC
   balance entries; unknown owners are skipped rather than guessed.
+- **Positions preserve venue across graduation.** FIFO round trips keep the
+  entry program and every exit program, detect cross-venue exits, and report
+  curve-to-pool round trips (`pump.fun` entry to decoded DEX exit) without
+  splitting the position at graduation.
 - **Pools are decoded on-chain** for PumpSwap, Raydium AMM v4/CPMM/CLMM,
   Meteora DLMM, and Orca Whirlpool; other venues use labeled external fallback.
   Pool discovery also runs for direct-DEX entries without a curve account.
@@ -135,7 +139,7 @@ Reports accept `--json` and `--database`. Most also accept `--wallet`;
 | `python -m app.analytics.wallet_stats` | Realized PnL, fees, unmatched sells |
 | `python -m app.analytics.wallet_table` | Side-by-side wallet PnL and post-entry table |
 | `python -m app.analytics.intelligence` | Consistency, latency, entry ranges, graduation |
-| `python -m app.analytics.positions` | FIFO positions, exits, unrealized PnL |
+| `python -m app.analytics.positions` | FIFO positions, venue transitions, exits, unrealized PnL |
 | `python -m app.observation.performance` | Post-entry MFE/MAE, drawdown, horizons |
 | `python -m app.strategy.backtest` | Copy-entry backtest with fees and slippage |
 | `python -m app.strategy.sweep` | Parameter sweep and walk-forward backtest |
@@ -248,6 +252,11 @@ migrated on open.
   initialization/creation/close/transfer-authority signal; accounts with no
   ownership evidence are ignored. Instruction-flow fallback does not synthesize
   WSOL deltas because `syncNative` credits are not token transfers.
+- Venue labels come from parsed transaction programs. An aggregated multi-DEX
+  route is stored as one combined program label rather than split per leg.
+  Curve-to-pool detection means the wallet bought on the Pump.fun curve and
+  exited on a non-curve program; it does not assert that the wallet caused the
+  token's graduation.
 - On-chain pool state covers PumpSwap, Raydium AMM v4/CPMM/CLMM, Meteora DLMM,
   and Orca Whirlpool. Other venues fall back to external USD converted to SOL
   and labeled `external_usd/sol`.

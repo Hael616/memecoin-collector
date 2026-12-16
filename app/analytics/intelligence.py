@@ -199,6 +199,8 @@ class WalletIntelligence:
     active_span_hours: Decimal | None
     trades_per_day: Decimal | None
     round_trips: int
+    multi_venue_round_trips: int
+    curve_to_pool_round_trips: int
     win_rate_pct: Decimal | None
     profit_factor: Decimal | None
     mean_return_pct: Decimal | None
@@ -234,6 +236,8 @@ class WalletIntelligence:
             "active_span_hours": _str(self.active_span_hours),
             "trades_per_day": _str(self.trades_per_day),
             "round_trips": self.round_trips,
+            "multi_venue_round_trips": self.multi_venue_round_trips,
+            "curve_to_pool_round_trips": self.curve_to_pool_round_trips,
             "win_rate_pct": _str(self.win_rate_pct),
             "profit_factor": _str(self.profit_factor),
             "return_pct": {
@@ -542,6 +546,12 @@ def build_intelligence(
         active_span_hours=span_hours,
         trades_per_day=trades_per_day,
         round_trips=len(round_trips),
+        multi_venue_round_trips=sum(
+            1 for position in positions if position.is_multi_venue
+        ),
+        curve_to_pool_round_trips=sum(
+            1 for position in positions if position.is_curve_to_pool
+        ),
         win_rate_pct=_rate(wins, len(returns)),
         profit_factor=(gross_win / gross_loss if gross_loss > ZERO else None),
         mean_return_pct=mean_return,
@@ -640,6 +650,10 @@ def format_report(row: WalletIntelligence) -> str:
     lines.append(
         f"    round trips: {row.round_trips}  win rate: {_format_rate(row.win_rate_pct)}  "
         f"profit factor: {_format_factor(row.profit_factor)}"
+    )
+    lines.append(
+        f"    multi-venue round trips: {row.multi_venue_round_trips} "
+        f"(curve -> pool: {row.curve_to_pool_round_trips})"
     )
     lines.append(
         f"    return: mean {_format_pct(row.mean_return_pct)} "

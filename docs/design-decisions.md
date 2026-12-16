@@ -279,3 +279,26 @@ instead of guessed. Instruction-flow fallback is only for non-WSOL accounts
 absent from RPC balances, because temporary wrapped-SOL accounts receive a
 `syncNative` credit that is not a token transfer and would double-count native
 SOL settlement; such routes rely on the wallet's native SOL delta.
+
+## 18. Positions preserve venue and detect cross-venue round trips
+
+**Decision.** Carry each trade's `program` into FIFO position reconstruction as
+`entry_program` and the ordered unique `exit_programs` across allocated sells.
+Expose `is_multi_venue` (any exit program differs from entry) and
+`is_curve_to_pool` (`pump.fun` entry with any non-`pump.fun` exit), plus counts
+in position reports and wallet intelligence. Keep one position per
+`(wallet, mint)` across the venue transition rather than splitting it at
+graduation.
+
+**Why.** A wallet's curve buy and post-graduation pool sell share the same mint
+and belong to one economic round trip. Preserving venue metadata makes that
+transition visible without changing cost basis or FIFO allocation, and lets
+reports distinguish single-venue churn from exits that crossed into a
+graduated pool.
+
+**Trade-off.** Venue labels are transaction-level program strings; an
+aggregated multi-DEX route is represented as one combined label rather than
+decomposed per leg. `is_curve_to_pool` is derived from the wallet's entry and
+exit programs, not proof that the wallet triggered migration. When multiple
+exits occur on different venues, `exit_program` joins the ordered programs
+while `exit_programs` retains the list.

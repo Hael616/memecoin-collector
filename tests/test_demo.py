@@ -31,6 +31,8 @@ def test_demo_report_contains_all_sections_and_hides_wallet_addresses():
     assert "Fixture database" in report
     assert "demo-wallet-a" not in report
     assert "demo-wallet-b" not in report
+    assert "Multi-venue round trips: 1 (curve -> pool: 1)" in report
+    assert "pump.fun -> pump_amm" in report
 
 
 def test_demo_report_works_on_a_read_only_fixture(tmp_path):

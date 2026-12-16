@@ -29,6 +29,7 @@ def add_buy(
     fee: Decimal = Decimal("0.01"),
     tx_fee: Decimal = Decimal("0.000045"),
     timestamp: int = BASE_TIMESTAMP,
+    program: str = "pump.fun",
 ) -> EntrySnapshot:
     trade = Trade(
         signature=signature,
@@ -38,6 +39,7 @@ def add_buy(
         mint=mint,
         sol_amount=gross - fee,
         token_amount=tokens,
+        program=program,
         gross_sol=gross,
         fee_sol=fee,
         net_sol=gross - fee,
@@ -63,6 +65,7 @@ def add_sell(
     fee: Decimal = Decimal("0.005"),
     tx_fee: Decimal = Decimal("0.000045"),
     timestamp: int = BASE_TIMESTAMP + 10,
+    program: str = "pump.fun",
 ) -> None:
     repository.save_trade(
         Trade(
@@ -73,6 +76,7 @@ def add_sell(
             mint=mint,
             sol_amount=net + fee,
             token_amount=-tokens,
+            program=program,
             gross_sol=net + fee,
             fee_sol=fee,
             net_sol=net,
@@ -238,3 +242,128 @@ def test_position_report_formats_and_serializes(tmp_path: Path):
     assert payload["wallets"][0]["closed"] == 1
     assert payload["rows"][0]["wallet"] == "wallet_1"
     assert json.dumps(payload)
+
+
+def test_curve_to_pool_round_trip_is_detected_and_reported(tmp_path: Path):
+    database = str(tmp_path / "collector.db")
+    repository = TradeRepository(database)
+    entry = add_buy(
+        repository,
+        signature="curve-buy",
+        tokens=Decimal("100"),
+        gross=Decimal("1"),
+        program="pump.fun",
+    )
+    add_sell(
+        repository,
+        signature="pool-sell",
+        tokens=Decimal("100"),
+        net=Decimal("1.2"),
+        timestamp=BASE_TIMESTAMP + 30,
+        program="pump_amm",
+    )
+    add_observation(repository, entry, elapsed=30, price=Decimal("0.015"))
+
+    report = reconstruct_positions(database, "wallet")
+    position = report.positions[0]
+
+    assert position.entry_program == "pump.fun"
+    assert position.exit_program == "pump_amm"
+    assert position.exit_programs == ("pump_amm",)
+    assert position.is_multi_venue is True
+    assert position.is_curve_to_pool is True
+    assert position.cost_basis_sol == Decimal("1.000045")
+    assert position.proceeds_sol == Decimal("1.199955")
+    assert position.realized_pnl_sol == Decimal("0.199910")
+    assert report.multi_venue_positions == (position,)
+    assert report.curve_to_pool_positions == (position,)
+
+    text = format_report(report, wallets=("wallet",))
+    payload = report_to_dict(report, wallets=("wallet",))
+    row = payload["rows"][0]
+
+    assert "Multi-venue round trips: 1 (curve -> pool: 1)" in text
+    assert "pump.fun -> pump_amm" in text
+    assert payload["multi_venue_positions"] == 1
+    assert payload["curve_to_pool_positions"] == 1
+    assert row["entry_program"] == "pump.fun"
+    assert row["exit_program"] == "pump_amm"
+    assert row["exit_programs"] == ["pump_amm"]
+    assert row["is_multi_venue"] is True
+    assert row["is_curve_to_pool"] is True
+
+
+def test_single_venue_and_open_positions_are_not_multi_venue(tmp_path: Path):
+    database = str(tmp_path / "collector.db")
+    repository = TradeRepository(database)
+    add_buy(repository, signature="buy-same", mint="mint-a")
+    add_sell(
+        repository,
+        signature="sell-same",
+        mint="mint-a",
+        tokens=Decimal("100"),
+        timestamp=BASE_TIMESTAMP + 10,
+    )
+    add_buy(
+        repository,
+        signature="buy-open",
+        mint="mint-b",
+        timestamp=BASE_TIMESTAMP + 20,
+    )
+    add_buy(
+        repository,
+        signature="buy-pool",
+        mint="mint-c",
+        timestamp=BASE_TIMESTAMP + 30,
+        program="pump_amm",
+    )
+    add_sell(
+        repository,
+        signature="sell-other-pool",
+        mint="mint-c",
+        tokens=Decimal("100"),
+        timestamp=BASE_TIMESTAMP + 40,
+        program="raydium_clmm",
+    )
+
+    report = reconstruct_positions(database, "wallet")
+    by_mint = {position.mint: position for position in report.positions}
+
+    assert by_mint["mint-a"].is_multi_venue is False
+    assert by_mint["mint-a"].is_curve_to_pool is False
+    assert by_mint["mint-b"].exit_program is None
+    assert by_mint["mint-b"].is_multi_venue is False
+    assert by_mint["mint-c"].is_multi_venue is True
+    assert by_mint["mint-c"].is_curve_to_pool is False
+    assert len(report.multi_venue_positions) == 1
+    assert len(report.curve_to_pool_positions) == 0
+
+
+def test_partial_exits_preserve_all_venue_programs(tmp_path: Path):
+    database = str(tmp_path / "collector.db")
+    repository = TradeRepository(database)
+    add_buy(repository, signature="buy", tokens=Decimal("100"))
+    add_sell(
+        repository,
+        signature="sell-pool",
+        tokens=Decimal("40"),
+        net=Decimal("0.5"),
+        timestamp=BASE_TIMESTAMP + 10,
+        program="pump_amm",
+    )
+    add_sell(
+        repository,
+        signature="sell-other",
+        tokens=Decimal("60"),
+        net=Decimal("0.8"),
+        timestamp=BASE_TIMESTAMP + 20,
+        program="raydium_clmm",
+    )
+
+    position = reconstruct_positions(database, "wallet").positions[0]
+
+    assert position.status == "closed"
+    assert position.exit_programs == ("pump_amm", "raydium_clmm")
+    assert position.exit_program == "pump_amm+raydium_clmm"
+    assert position.is_multi_venue is True
+    assert position.is_curve_to_pool is True

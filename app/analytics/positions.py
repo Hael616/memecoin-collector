@@ -50,8 +50,10 @@ class Position:
     wallet: str
     mint: str
     entry_signature: str
+    entry_program: str
     entry_time: datetime | None
     exit_time: datetime | None
+    exit_programs: tuple[str, ...]
     status: str
     tokens_bought: Decimal
     tokens_sold: Decimal
@@ -81,6 +83,24 @@ class Position:
     def is_win(self) -> bool:
         return self.realized_pnl_sol > 0
 
+    @property
+    def exit_program(self) -> str | None:
+        if not self.exit_programs:
+            return None
+        return "+".join(self.exit_programs)
+
+    @property
+    def is_multi_venue(self) -> bool:
+        return bool(self.exit_programs) and any(
+            program != self.entry_program for program in self.exit_programs
+        )
+
+    @property
+    def is_curve_to_pool(self) -> bool:
+        return self.entry_program == "pump.fun" and any(
+            program != "pump.fun" for program in self.exit_programs
+        )
+
     def to_dict(self, label: str) -> dict[str, Any]:
         def _str(value: Decimal | None) -> str | None:
             return None if value is None else str(value)
@@ -89,6 +109,11 @@ class Position:
             "wallet": label,
             "mint": self.mint,
             "entry_signature": self.entry_signature,
+            "entry_program": self.entry_program,
+            "exit_program": self.exit_program,
+            "exit_programs": list(self.exit_programs),
+            "is_multi_venue": self.is_multi_venue,
+            "is_curve_to_pool": self.is_curve_to_pool,
             "entry_time": (
                 self.entry_time.isoformat()
                 if self.entry_time is not None
@@ -143,6 +168,16 @@ class PositionReport:
     positions: tuple[Position, ...]
     unmatched_sell_tokens: Decimal
 
+    @property
+    def multi_venue_positions(self) -> tuple[Position, ...]:
+        return tuple(position for position in self.positions if position.is_multi_venue)
+
+    @property
+    def curve_to_pool_positions(self) -> tuple[Position, ...]:
+        return tuple(
+            position for position in self.positions if position.is_curve_to_pool
+        )
+
     def by_wallet(self) -> tuple[WalletPositionSummary, ...]:
         grouped: dict[str, list[Position]] = defaultdict(list)
         for position in self.positions:
@@ -186,6 +221,7 @@ class _PositionAccumulator:
         self.wallet = trade.wallet
         self.mint = trade.mint
         self.entry_signature = trade.signature
+        self.entry_program = trade.program or "unknown"
         self.entry_key = (
             entry.entry_key
             if entry is not None
@@ -205,6 +241,7 @@ class _PositionAccumulator:
         self.sell_fee_sol = ZERO
         self.sell_tx_fee_sol = ZERO
         self.exit_time: datetime | None = None
+        self.exit_programs: list[str] = []
 
     @property
     def open_tokens(self) -> Decimal:
@@ -220,6 +257,7 @@ class _PositionAccumulator:
         fee_sol: Decimal,
         tx_fee_sol: Decimal,
         timestamp: int | None,
+        program: str | None = None,
     ) -> None:
         share = take / sell_tokens if sell_tokens else ZERO
         self.tokens_sold += take
@@ -227,6 +265,8 @@ class _PositionAccumulator:
         self.sell_fee_sol += fee_sol * share
         self.sell_tx_fee_sol += tx_fee_sol * share
         self.exit_time = _datetime(timestamp) or self.exit_time
+        if program and program not in self.exit_programs:
+            self.exit_programs.append(program)
 
     def freeze(
         self, observations: Sequence[ObservationSnapshot]
@@ -316,8 +356,10 @@ class _PositionAccumulator:
             wallet=self.wallet,
             mint=self.mint,
             entry_signature=self.entry_signature,
+            entry_program=self.entry_program,
             entry_time=self.entry_time,
             exit_time=self.exit_time,
+            exit_programs=tuple(self.exit_programs),
             status=status,
             tokens_bought=self.tokens_bought,
             tokens_sold=self.tokens_sold,
@@ -405,6 +447,7 @@ def reconstruct_positions(
                     fee_sol=fee_sol,
                     tx_fee_sol=tx_fee_sol,
                     timestamp=trade.timestamp,
+                    program=trade.program,
                 )
                 remaining -= take
                 if position.open_tokens <= DUST:
@@ -476,6 +519,13 @@ def _format_peak(seconds: int | None) -> str:
     return f"T+{seconds}s" if seconds is not None else "n/a"
 
 
+def _format_venue(position: Position) -> str:
+    exit_program = position.exit_program
+    if exit_program is None or exit_program == position.entry_program:
+        return position.entry_program
+    return f"{position.entry_program} -> {exit_program}"
+
+
 def format_report(
     report: PositionReport,
     wallets: Sequence[str] | None = None,
@@ -488,6 +538,11 @@ def format_report(
     lines: list[str] = [
         f"Positions: {len(report.positions)}",
         f"Unmatched sell tokens: {report.unmatched_sell_tokens}",
+        (
+            "Multi-venue round trips: "
+            f"{len(report.multi_venue_positions)} "
+            f"(curve -> pool: {len(report.curve_to_pool_positions)})"
+        ),
         "",
         "| Wallet | Positions | Closed | Partial | Open | Realized PnL | Unrealized | Win rate |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -504,14 +559,15 @@ def format_report(
     lines.extend(
         [
             "",
-            "| Wallet | Mint | Entry | Exit | Held | Bought | Sold | Open | "
-            "Cost | Proceeds | Realized | PnL % | Max | Peak | Status |",
-            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
+            "| Wallet | Mint | Venue | Entry | Exit | Held | Bought | Sold | "
+            "Open | Cost | Proceeds | Realized | PnL % | Max | Peak | Status |",
+            "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
         ]
     )
     for position in report.positions:
         lines.append(
             f"| {label(position.wallet)} | {position.mint[:8]} | "
+            f"{_format_venue(position)} | "
             f"{_format_time(position.entry_time)} | "
             f"{_format_time(position.exit_time)} | "
             f"{_format_holding(position.holding_seconds)} | "
@@ -540,6 +596,8 @@ def report_to_dict(
     return {
         "positions": len(report.positions),
         "unmatched_sell_tokens": str(report.unmatched_sell_tokens),
+        "multi_venue_positions": len(report.multi_venue_positions),
+        "curve_to_pool_positions": len(report.curve_to_pool_positions),
         "wallets": [
             {
                 "wallet": label(summary.wallet),

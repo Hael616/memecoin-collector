@@ -22,6 +22,7 @@ def make_trade(
     net_sol: float,
     tx_fee_sol: float = 0.000005,
     latency: dict | None = None,
+    program: str = "pump.fun",
 ) -> Trade:
     return Trade(
         signature=signature,
@@ -31,6 +32,7 @@ def make_trade(
         mint=mint,
         sol_amount=Decimal(str(net_sol)),
         token_amount=Decimal(str(token_amount)),
+        program=program,
         gross_sol=Decimal(str(gross_sol)),
         fee_sol=Decimal(str(fee_sol)),
         net_sol=Decimal(str(net_sol)),
@@ -88,6 +90,7 @@ def seed_database(path: str) -> TradeRepository:
             "block_to_wss_ms": 200,
             "wss_to_rpc_ms": 60,
         },
+        program="pump_amm",
     )
     buy_b = make_trade(
         signature="sig-b",
@@ -188,6 +191,8 @@ def test_intelligence_consistency_latency_ranges_and_graduation(tmp_path):
     assert row.active_span_hours > 0
 
     assert row.round_trips == 2
+    assert row.multi_venue_round_trips == 1
+    assert row.curve_to_pool_round_trips == 1
     assert float(row.win_rate_pct) == pytest.approx(50.0)
     assert float(row.profit_factor) == pytest.approx(1.9405, rel=1e-3)
     assert float(row.mean_return_pct) == pytest.approx(23.7489, rel=1e-3)
@@ -267,6 +272,8 @@ def test_intelligence_serializes_nested_sections(tmp_path):
     payload = row.to_dict()
 
     assert payload["wallet"] == "wallet_1"
+    assert payload["multi_venue_round_trips"] == 1
+    assert payload["curve_to_pool_round_trips"] == 1
     assert payload["return_pct"]["max_consecutive_losses"] == 1
     assert payload["multiple"]["mean"] is not None
     assert payload["graduation"]["unknown_entries"] == 1

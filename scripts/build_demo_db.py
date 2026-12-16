@@ -52,6 +52,7 @@ def _trade(
     net_sol: Decimal,
     token_amount: Decimal,
     index: int,
+    program: str = "pump.fun",
 ) -> Trade:
     latency = {
         "ingest_mode": "wss",
@@ -71,7 +72,7 @@ def _trade(
         mint=mint,
         sol_amount=net_sol if side == "buy" else gross_sol,
         token_amount=token_amount,
-        program="pump.fun",
+        program=program,
         latency_ms=latency,
         token_decimals=6,
         gross_sol=gross_sol,
@@ -292,6 +293,7 @@ def build_demo_database(output_path: str) -> None:
             ],
             "sells": [(60, Decimal("9900"), "0.00018")],
             "graduated": True,
+            "sell_program": "pump_amm",
         },
         {
             "wallet": WALLET_B,
@@ -348,6 +350,7 @@ def build_demo_database(output_path: str) -> None:
             net_sol=net,
             token_amount=scenario["buy_tokens"],
             index=index,
+            program=scenario.get("buy_program", "pump.fun"),
         )
         entry = _entry(
             repository,
@@ -381,6 +384,7 @@ def build_demo_database(output_path: str) -> None:
                 net_sol=gross - sell_fee,
                 token_amount=-tokens,
                 index=index * 10 + sell_index,
+                program=scenario.get("sell_program", "pump.fun"),
             )
 
 
