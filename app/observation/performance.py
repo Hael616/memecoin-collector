@@ -102,6 +102,7 @@ class EntryPerformance:
     window_started: bool
     window_seconds: int | None = None
     exit_elapsed_seconds: int | None = None
+    expected_intervals: tuple[int, ...] = ()
 
     @property
     def exited_before_window(self) -> bool:
@@ -242,6 +243,7 @@ def build_entry_performance(
             max(expected_intervals) if expected_intervals else None
         ),
         exit_elapsed_seconds=exit_elapsed_seconds,
+        expected_intervals=tuple(expected_intervals),
     )
 
 
@@ -511,6 +513,7 @@ class PerformanceReport:
                     "observed_checkpoints": entry.observed_checkpoints,
                     "priced_checkpoints": entry.priced_checkpoints,
                     "expected_checkpoints": entry.expected_checkpoints,
+                    "expected_intervals": list(entry.expected_intervals),
                     "coverage_pct": _str(entry.coverage_pct),
                     "window_complete": entry.window_complete,
                     "window_started": entry.window_started,
@@ -535,13 +538,18 @@ class PerformanceReport:
 
 
 def _expected_intervals(
-    signature: str,
+    entry_key: str,
     durations: dict[str, int],
     explicit: Sequence[int] | None,
+    planned: dict[str, tuple[int, ...]] | None = None,
 ) -> tuple[int, ...]:
     if explicit is not None:
         return tuple(explicit)
-    duration = durations.get(signature)
+    if planned:
+        stored = planned.get(entry_key)
+        if stored:
+            return tuple(stored)
+    duration = durations.get(entry_key)
     if duration is not None and duration > 0:
         configured = tuple(
             interval for interval in OBSERVATION_INTERVALS if interval <= duration
@@ -556,11 +564,13 @@ def summarize_entries(
     *,
     programs: dict[str, str] | None = None,
     durations: dict[str, int] | None = None,
+    planned_intervals: dict[str, tuple[int, ...]] | None = None,
     exits: dict[str, int] | None = None,
     intervals: Sequence[int] | None = None,
 ) -> PerformanceReport:
     programs = programs or {}
     durations = durations or {}
+    planned_intervals = planned_intervals or {}
     exits = exits or {}
     performances: list[EntryPerformance] = []
     for entry in entries:
@@ -572,7 +582,12 @@ def summarize_entries(
                 entry,
                 observations,
                 expected_intervals=(
-                    _expected_intervals(entry_key, durations, intervals)
+                    _expected_intervals(
+                        entry_key,
+                        durations,
+                        intervals,
+                        planned_intervals,
+                    )
                     if window_started
                     else ()
                 ),
@@ -624,6 +639,7 @@ def load_performance(
     trades = repository.get_trades(wallet)
     programs = {trade.signature: trade.program for trade in trades}
     durations = repository.get_observation_durations(wallet)
+    planned_intervals = repository.get_observation_intervals(wallet)
     exits = _exit_elapsed_by_entry(entries, trades)
 
     by_entry: dict[str, list[ObservationSnapshot]] = defaultdict(list)
@@ -635,6 +651,7 @@ def load_performance(
         by_entry,
         programs=programs,
         durations=durations,
+        planned_intervals=planned_intervals,
         exits=exits,
         intervals=intervals,
     )

@@ -62,6 +62,7 @@ class TradeRepository:
 					started_at TEXT NOT NULL,
 					ends_at TEXT NOT NULL,
 					status TEXT NOT NULL,
+					intervals_json TEXT,
 					FOREIGN KEY(entry_key) REFERENCES entry_snapshots(entry_key)
 				);
                 CREATE TABLE IF NOT EXISTS observation_snapshots (
@@ -224,6 +225,15 @@ class TradeRepository:
                         f"ALTER TABLE entry_snapshots ADD COLUMN {column} {definition}"
                     )
 
+            observation_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(observations)")
+            }
+            if "intervals_json" not in observation_columns:
+                connection.execute(
+                    "ALTER TABLE observations ADD COLUMN intervals_json TEXT"
+                )
+
             self._migrate_multi_wallet_keys(connection)
             connection.execute("""
                 INSERT OR IGNORE INTO seen_signatures (
@@ -371,10 +381,11 @@ class TradeRepository:
                     entry_key TEXT NOT NULL UNIQUE,
                     started_at TEXT NOT NULL,
                     ends_at TEXT NOT NULL,
-                    status TEXT NOT NULL
+                    status TEXT NOT NULL,
+                    intervals_json TEXT
                 );
                 INSERT OR IGNORE INTO observations_multi (
-                    entry_key, started_at, ends_at, status
+                    entry_key, started_at, ends_at, status, intervals_json
                 )
                 SELECT
                     COALESCE(
@@ -386,7 +397,7 @@ class TradeRepository:
                         ),
                         o.signature
                     ),
-                    o.started_at, o.ends_at, o.status
+                    o.started_at, o.ends_at, o.status, o.intervals_json
                 FROM observations o;
                 DROP TABLE observations;
                 ALTER TABLE observations_multi RENAME TO observations;
@@ -537,23 +548,33 @@ class TradeRepository:
                 is not None
             )
 
-    def start_observation(self, trade: Trade, duration_seconds: int) -> None:
+    def start_observation(
+        self,
+        trade: Trade,
+        duration_seconds: int,
+        *,
+        intervals: Sequence[int] | None = None,
+    ) -> None:
         started = datetime.now(timezone.utc)
         ends = started.timestamp() + duration_seconds
         ends_at = datetime.fromtimestamp(ends, tz=timezone.utc)
         entry_key = f"{trade.signature}:{trade.wallet}"
+        intervals_json = (
+            json.dumps(list(intervals)) if intervals is not None else None
+        )
         with get_connection(self.database_path) as connection:
             connection.execute(
                 """
 				INSERT OR REPLACE INTO observations
-				(entry_key, started_at, ends_at, status)
-				VALUES (?, ?, ?, ?)
+				(entry_key, started_at, ends_at, status, intervals_json)
+				VALUES (?, ?, ?, ?, ?)
 				""",
                 (
                     entry_key,
                     started.isoformat(),
                     ends_at.isoformat(),
                     "observing",
+                    intervals_json,
                 ),
             )
 
@@ -565,7 +586,13 @@ class TradeRepository:
                 ("complete", entry_key),
             )
 
-    def skip_observation(self, entry_key: str, *, reason: str) -> None:
+    def skip_observation(
+        self,
+        entry_key: str,
+        *,
+        reason: str,
+        intervals: Sequence[int] | None = None,
+    ) -> None:
         """Record that an observation window was deliberately not started.
 
         Backfilled entries older than the observation window must not be
@@ -573,18 +600,28 @@ class TradeRepository:
         auditable instead of leaving only a log line.
         """
         now = datetime.now(timezone.utc)
+        intervals_json = (
+            json.dumps(list(intervals)) if intervals is not None else None
+        )
         with get_connection(self.database_path) as connection:
             connection.execute(
                 """
-                INSERT INTO observations (entry_key, started_at, ends_at, status)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(entry_key) DO UPDATE SET status = excluded.status
+                INSERT INTO observations
+                (entry_key, started_at, ends_at, status, intervals_json)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(entry_key) DO UPDATE SET
+                    status = excluded.status,
+                    intervals_json = COALESCE(
+                        excluded.intervals_json,
+                        observations.intervals_json
+                    )
                 """,
                 (
                     entry_key,
                     now.isoformat(),
                     now.isoformat(),
                     f"skipped:{reason}",
+                    intervals_json,
                 ),
             )
 
@@ -993,6 +1030,47 @@ class TradeRepository:
                 "SELECT COUNT(*) FROM raw_transactions"
             ).fetchone()[0]
 
+    @staticmethod
+    def _trade_from_row(row) -> Trade:
+        try:
+            latency_ms = json.loads(row["latency_json"])
+        except (TypeError, ValueError):
+            latency_ms = {}
+        return Trade(
+            signature=row["signature"],
+            timestamp=row["timestamp"],
+            wallet=row["wallet"],
+            side=row["side"],
+            mint=row["mint"],
+            sol_amount=_decimal_value(row["sol_amount"]) or Decimal(0),
+            token_amount=_decimal_value(row["token_amount"]) or Decimal(0),
+            program=row["program"],
+            latency_ms=latency_ms,
+            token_decimals=row["token_decimals"],
+            gross_sol=_decimal_value(row["gross_sol"]),
+            fee_sol=_decimal_value(row["fee_sol"]),
+            net_sol=_decimal_value(row["net_sol"]),
+            tx_fee_sol=_decimal_value(row["tx_fee_sol"]),
+        )
+
+    def get_trade(self, signature: str, wallet: str) -> Trade | None:
+        """Return one stored trade for a wallet, or None when absent."""
+        with get_connection(self.database_path) as connection:
+            row = connection.execute(
+                """
+                SELECT signature, timestamp, wallet, side, mint, sol_amount,
+                       token_amount, program, latency_json, token_decimals,
+                       gross_sol, fee_sol, net_sol, tx_fee_sol
+                FROM trades
+                WHERE signature = ? AND wallet = ?
+                LIMIT 1
+                """,
+                (signature, wallet),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._trade_from_row(row)
+
     def get_trades(self, wallet: str | None = None) -> list[Trade]:
         """Return trades ordered by time, optionally filtered to one wallet."""
         query = """
@@ -1009,34 +1087,7 @@ class TradeRepository:
 
         with get_connection(self.database_path) as connection:
             rows = connection.execute(query, parameters).fetchall()
-
-        trades: list[Trade] = []
-        for row in rows:
-            try:
-                latency_ms = json.loads(row["latency_json"])
-            except (TypeError, ValueError):
-                latency_ms = {}
-            trades.append(
-                Trade(
-                    signature=row["signature"],
-                    timestamp=row["timestamp"],
-                    wallet=row["wallet"],
-                    side=row["side"],
-                    mint=row["mint"],
-                    sol_amount=_decimal_value(row["sol_amount"])
-                    or Decimal(0),
-                    token_amount=_decimal_value(row["token_amount"])
-                    or Decimal(0),
-                    program=row["program"],
-                    latency_ms=latency_ms,
-                    token_decimals=row["token_decimals"],
-                    gross_sol=_decimal_value(row["gross_sol"]),
-                    fee_sol=_decimal_value(row["fee_sol"]),
-                    net_sol=_decimal_value(row["net_sol"]),
-                    tx_fee_sol=_decimal_value(row["tx_fee_sol"]),
-                )
-            )
-        return trades
+        return [self._trade_from_row(row) for row in rows]
 
     def get_entry_snapshots(
         self, wallet: str | None = None
@@ -1261,3 +1312,40 @@ class TradeRepository:
                 continue
             durations[row["entry_key"]] = round((ends - started).total_seconds())
         return durations
+
+    def get_observation_intervals(
+        self, wallet: str | None = None
+    ) -> dict[str, tuple[int, ...]]:
+        """Return stored planned checkpoint offsets keyed by entry_key."""
+        query = """
+            SELECT o.entry_key, o.intervals_json
+            FROM observations o
+            JOIN entry_snapshots e
+              ON e.entry_key = o.entry_key
+            WHERE o.intervals_json IS NOT NULL
+        """
+        parameters: tuple[str, ...] = ()
+        if wallet is not None:
+            query += " AND e.wallet_address = ?"
+            parameters = (wallet,)
+        with get_connection(self.database_path) as connection:
+            rows = connection.execute(query, parameters).fetchall()
+
+        intervals: dict[str, tuple[int, ...]] = {}
+        for row in rows:
+            try:
+                payload = json.loads(row["intervals_json"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, list) or not payload:
+                continue
+            values: list[int] = []
+            valid = True
+            for item in payload:
+                if isinstance(item, bool) or not isinstance(item, int) or item <= 0:
+                    valid = False
+                    break
+                values.append(item)
+            if valid:
+                intervals[row["entry_key"]] = tuple(sorted(set(values)))
+        return intervals

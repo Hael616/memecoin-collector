@@ -302,3 +302,27 @@ decomposed per leg. `is_curve_to_pool` is derived from the wallet's entry and
 exit programs, not proof that the wallet triggered migration. When multiple
 exits occur on different venues, `exit_program` joins the ordered programs
 while `exit_programs` retains the list.
+
+## 19. Observation schedules are stored per entry
+
+**Decision.** Resolve checkpoint offsets per entry from
+`OBSERVATION_HORIZON_RULES` with deterministic selector precedence (`entry`,
+`signature`, `mint`, `wallet`, `program`, then global default), or from an
+explicit `intervals` argument. Normalize offsets to positive sorted unique
+seconds, use the maximum as the observation window, and persist the schedule as
+`intervals_json` in `observations` for started and skipped-stale windows.
+Performance and position reports read each entry's stored schedule; older rows
+without one fall back to the global spacing filtered by their recorded duration.
+
+**Why.** A single global window forced every token and strategy to share one
+checkpoint cadence. Persisting the plan also fixes coverage and completeness
+math for custom schedules, which cannot be reconstructed from duration alone
+when intervals are non-uniform. Keeping the schedule with the immutable window
+means later environment changes do not rewrite historical expectations.
+
+**Trade-off.** Rules can reference wallet addresses, signatures, or mints in
+local configuration; selectors are never logged, and rule resolution is
+deterministic rather than dynamic. Stored legacy rows still depend on the
+current global spacing at report time when no schedule was persisted. An empty
+or invalid schedule is rejected during rule parsing so a typo cannot silently
+disable observation collection.

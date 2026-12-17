@@ -269,14 +269,17 @@ class _PositionAccumulator:
             self.exit_programs.append(program)
 
     def freeze(
-        self, observations: Sequence[ObservationSnapshot]
+        self,
+        observations: Sequence[ObservationSnapshot],
+        *,
+        expected_intervals: Sequence[int] = OBSERVATION_INTERVALS,
     ) -> Position:
         perf = None
         if self.entry is not None:
             perf = build_entry_performance(
                 self.entry,
                 observations,
-                expected_intervals=OBSERVATION_INTERVALS,
+                expected_intervals=expected_intervals,
                 window_started=bool(observations),
             )
         latest = (
@@ -407,6 +410,7 @@ def reconstruct_positions(
     observations: dict[str, list[ObservationSnapshot]] = defaultdict(list)
     for observation in repository.get_observation_snapshots(wallet=wallet):
         observations[observation.entry_snapshot_id].append(observation)
+    planned_intervals = repository.get_observation_intervals(wallet)
 
     grouped: dict[tuple[str, str], list[Trade]] = defaultdict(list)
     for trade in trades:
@@ -455,7 +459,11 @@ def reconstruct_positions(
                         position.freeze(
                             observations.get(
                                 position.entry_key, []
-                            )
+                            ),
+                            expected_intervals=planned_intervals.get(
+                                position.entry_key,
+                                OBSERVATION_INTERVALS,
+                            ),
                         )
                     )
                     open_positions.pop(0)
@@ -465,7 +473,11 @@ def reconstruct_positions(
         for accumulator in open_positions:
             positions.append(
                 accumulator.freeze(
-                    observations.get(accumulator.entry_key, [])
+                    observations.get(accumulator.entry_key, []),
+                    expected_intervals=planned_intervals.get(
+                        accumulator.entry_key,
+                        OBSERVATION_INTERVALS,
+                    ),
                 )
             )
 

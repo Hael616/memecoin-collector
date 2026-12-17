@@ -2,6 +2,8 @@ import os
 
 from dotenv import load_dotenv
 
+from app.observation.horizons import parse_horizon_rules
+
 load_dotenv()
 
 SOLANA_RPC_URL = os.getenv("SOLANA_RPC_URL", "https://api.mainnet.solana.com")
@@ -93,6 +95,10 @@ OBSERVATION_INTERVALS = tuple(
         OBSERVATION_SECONDS + 1,
         OBSERVATION_INTERVAL_SECONDS,
     )
+)
+OBSERVATION_HORIZON_RULES = parse_horizon_rules(
+    os.getenv("OBSERVATION_HORIZON_RULES"),
+    default_interval=OBSERVATION_INTERVAL_SECONDS,
 )
 # Keep observing the token after the wallet sells, so post-entry behavior is
 # not censored by the exit. Set OBSERVE_AFTER_SELL=0 to stop at the sell.

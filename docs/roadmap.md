@@ -6,7 +6,6 @@ roughly in order, with the constraint that each one stays testable offline.
 
 ## Longer term
 
-- Configurable observation horizons per entry rather than one global window.
 - A read-only API layer over the reports for a dashboard.
 
 ## Deliberately out of scope

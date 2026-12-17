@@ -10,15 +10,24 @@ from app.observability import reset_metrics, set_wallet_labels, snapshot
 from app.observation.tracker import observe_entry
 
 
-def make_entry(repository: TradeRepository) -> EntrySnapshot:
+def make_entry(
+    repository: TradeRepository,
+    *,
+    signature: str = "observation-trade",
+    mint: str = "mint",
+    wallet: str = "wallet",
+    timestamp: int = 1710000000,
+    program: str = "pump.fun",
+) -> EntrySnapshot:
     trade = Trade(
-        signature="observation-trade",
-        timestamp=1710000000,
-        wallet="wallet",
+        signature=signature,
+        timestamp=timestamp,
+        wallet=wallet,
         side="buy",
-        mint="mint",
+        mint=mint,
         sol_amount=1.0,
         token_amount=100.0,
+        program=program,
     )
     repository.save_trade(trade)
     entry = EntrySnapshot.from_trade(
@@ -246,6 +255,9 @@ def test_stale_backfilled_entry_does_not_create_observations(
     assert [row["status"] for row in observations] == ["skipped:stale_entry"]
     assert snapshots == 0
     assert calls == 0
+    assert repository.get_observation_intervals() == {
+        "observation-trade:wallet": (10, 20, 30)
+    }
     record = next(
         item
         for item in caplog.records
@@ -256,3 +268,59 @@ def test_stale_backfilled_entry_does_not_create_observations(
     assert record.fields["mint"] == "mint"
     assert record.fields["signature"] == "observation-trade"
     assert snapshot()["observations_skipped{reason=stale_entry}"] == 1
+
+
+def test_per_entry_horizon_rules_resolve_and_persist_schedules(tmp_path: Path):
+    repository = TradeRepository(str(tmp_path / "collector.db"))
+    mint_entry = make_entry(
+        repository,
+        signature="sig-mint",
+        mint="special-mint",
+        timestamp=1710000000,
+    )
+    program_entry = make_entry(
+        repository,
+        signature="sig-program",
+        mint="other-mint",
+        timestamp=1710000100,
+        program="pump_amm",
+    )
+    rules = {
+        "mint:special-mint": (5, 10),
+        "program:pump_amm": (15,),
+    }
+
+    def run(entry: EntrySnapshot) -> list[float]:
+        waits: list[float] = []
+        current = [entry.transaction_time]
+
+        async def fake_sleep(seconds):
+            waits.append(seconds)
+            current[0] += timedelta(seconds=seconds)
+
+        async def collect_state(_entry):
+            return {"price": "1", "source": "test"}
+
+        asyncio.run(
+            observe_entry(
+                entry,
+                repository,
+                collect_state,
+                horizon_rules=rules,
+                default_intervals=(60,),
+                sleep=fake_sleep,
+                clock=lambda: current[0],
+            )
+        )
+        return waits
+
+    assert run(mint_entry) == [5, 5]
+    assert run(program_entry) == [15]
+    assert repository.get_observation_intervals() == {
+        "sig-mint:wallet": (5, 10),
+        "sig-program:wallet": (15,),
+    }
+    assert repository.get_observation_durations() == {
+        "sig-mint:wallet": 10,
+        "sig-program:wallet": 15,
+    }

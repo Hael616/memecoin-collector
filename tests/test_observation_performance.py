@@ -352,3 +352,49 @@ def test_report_dict_is_json_serializable(tmp_path: Path):
 
     assert '"final_return_pct"' in payload
     assert '"per_entry"' in payload
+
+
+def test_stored_per_entry_intervals_drive_expected_windows_and_coverage(
+    tmp_path: Path,
+):
+    database = str(tmp_path / "collector.db")
+    repository = TradeRepository(database)
+    entry_a = make_entry(repository, signature="entry-a", mint="mint-a")
+    add_checkpoint(repository, entry_a, 5, 1.1)
+    add_checkpoint(repository, entry_a, 15, 1.2)
+    trade_a = repository.get_trade("entry-a", "wallet")
+    assert trade_a is not None
+    repository.start_observation(trade_a, 15, intervals=(5, 15))
+
+    entry_b = make_entry(repository, signature="entry-b", mint="mint-b")
+    add_checkpoint(repository, entry_b, 10, 0.9)
+    trade_b = repository.get_trade("entry-b", "wallet")
+    assert trade_b is not None
+    repository.start_observation(trade_b, 30, intervals=(10, 20, 30))
+
+    report = load_performance(database, "wallet")
+    by_signature = {
+        performance.signature: performance for performance in report.entries
+    }
+    perf_a = by_signature["entry-a"]
+    perf_b = by_signature["entry-b"]
+
+    assert perf_a.expected_intervals == (5, 15)
+    assert perf_a.expected_checkpoints == 2
+    assert perf_a.window_seconds == 15
+    assert perf_a.window_complete is True
+    assert perf_a.coverage_pct == Decimal("100")
+
+    assert perf_b.expected_intervals == (10, 20, 30)
+    assert perf_b.expected_checkpoints == 3
+    assert perf_b.window_seconds == 30
+    assert perf_b.window_complete is False
+    assert float(perf_b.coverage_pct) == pytest.approx(33.3333, abs=1e-3)
+
+    payload = report.to_dict()
+    rows = {row["signature"]: row for row in payload["per_entry"]}
+    assert rows["entry-a"]["expected_intervals"] == [5, 15]
+    assert rows["entry-b"]["expected_intervals"] == [10, 20, 30]
+
+    explicit = load_performance(database, "wallet", intervals=(10,))
+    assert explicit.entries[0].expected_intervals == (10,)

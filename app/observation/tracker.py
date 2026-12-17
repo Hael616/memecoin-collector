@@ -1,14 +1,22 @@
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from app.config import OBSERVATION_INTERVALS, OBSERVATION_SECONDS
+from app.config import (
+    OBSERVATION_HORIZON_RULES,
+    OBSERVATION_INTERVALS,
+    OBSERVATION_SECONDS,
+)
 from app.database.repositories import TradeRepository
 from app.models.entry_snapshot import EntrySnapshot
 from app.models.observation import ObservationSnapshot
 from app.models.trade import Trade
 from app.observability import get_logger, increment, wallet_label
+from app.observation.horizons import (
+    normalize_intervals,
+    resolve_observation_intervals,
+)
 
 log = get_logger(__name__)
 
@@ -28,7 +36,10 @@ async def observe_entry(
     repository: TradeRepository,
     state_collector: StateCollector,
     *,
-    intervals: Sequence[int] = OBSERVATION_INTERVALS,
+    intervals: Sequence[int] | None = None,
+    program: str | None = None,
+    horizon_rules: Mapping[str, Sequence[int]] | None = None,
+    default_intervals: Sequence[int] | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
 ) -> None:
@@ -52,8 +63,39 @@ async def observe_entry(
         )
         return
 
-    intervals = tuple(intervals)
-    if not intervals:
+    if intervals is not None:
+        resolved_intervals = normalize_intervals(intervals)
+    else:
+        active_rules = (
+            OBSERVATION_HORIZON_RULES if horizon_rules is None else horizon_rules
+        )
+        resolved_program = program
+        if resolved_program is None and any(
+            selector.startswith("program:") for selector in active_rules
+        ):
+            get_trade = getattr(repository, "get_trade", None)
+            if get_trade is not None:
+                trade = get_trade(
+                    entry_snapshot.transaction_signature,
+                    entry_snapshot.wallet_address,
+                )
+                if trade is not None:
+                    resolved_program = trade.program
+        resolved_intervals = normalize_intervals(
+            resolve_observation_intervals(
+                signature=entry_snapshot.transaction_signature,
+                wallet_address=entry_snapshot.wallet_address,
+                token_mint=entry_snapshot.token_mint,
+                program=resolved_program,
+                rules=active_rules,
+                default_intervals=(
+                    OBSERVATION_INTERVALS
+                    if default_intervals is None
+                    else default_intervals
+                ),
+            )
+        )
+    if not resolved_intervals:
         return
 
     entry_time = entry_snapshot.transaction_time
@@ -63,9 +105,11 @@ async def observe_entry(
     # Their checkpoints would all be captured in the present and mislabeled as
     # post-entry state, so refuse to start rather than persist fake data.
     age_seconds = clock().timestamp() - entry_timestamp
-    if age_seconds > intervals[-1] + STALE_ENTRY_GRACE_SECONDS:
+    if age_seconds > resolved_intervals[-1] + STALE_ENTRY_GRACE_SECONDS:
         repository.skip_observation(
-            entry_snapshot.entry_key, reason="stale_entry"
+            entry_snapshot.entry_key,
+            reason="stale_entry",
+            intervals=resolved_intervals,
         )
         increment("observations_skipped", reason="stale_entry")
         log.warning(
@@ -75,7 +119,7 @@ async def observe_entry(
             signature=entry_snapshot.transaction_signature,
             reason="stale_entry",
             age_seconds=round(age_seconds),
-            window_seconds=intervals[-1],
+            window_seconds=resolved_intervals[-1],
         )
         return
 
@@ -89,13 +133,14 @@ async def observe_entry(
             sol_amount=entry_snapshot.sol_spent,
             token_amount=entry_snapshot.token_amount,
         ),
-        intervals[-1],
+        resolved_intervals[-1],
+        intervals=resolved_intervals,
     )
     increment("observations_started")
 
     try:
         previous_timestamp: float | None = None
-        for elapsed_seconds in intervals:
+        for elapsed_seconds in resolved_intervals:
             # Calculate target time relative to entry
             target_timestamp = entry_timestamp + elapsed_seconds
             target_time = datetime.fromtimestamp(target_timestamp, tz=timezone.utc)

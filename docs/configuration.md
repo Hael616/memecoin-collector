@@ -17,6 +17,7 @@ All settings are environment variables read through `app/config.py`;
 | `DEMO_DATABASE_PATH` | `fixtures/demo_collector.db` | Sanitized demo database path |
 | `OBSERVATION_SECONDS` | `180` | Total post-entry observation window |
 | `OBSERVATION_INTERVAL_SECONDS` | `10` | Spacing between checkpoints |
+| `OBSERVATION_HORIZON_RULES` | none | JSON per-entry horizon overrides |
 | `OBSERVE_AFTER_SELL` | `1` | Keep observing the token after the wallet sells |
 | `SIGNATURE_BACKFILL_SECONDS` | `0` | Signature polling interval; `0` disables it |
 | `SIGNATURE_BACKFILL_LIMIT` | `50` | Signatures fetched per wallet per poll |
@@ -61,14 +62,42 @@ original free-tier behavior.
 
 ## Observation window
 
-Checkpoints are scheduled at `entry_time + interval`. The intervals are derived
-from `OBSERVATION_SECONDS` and `OBSERVATION_INTERVAL_SECONDS`, so the defaults
-are `10, 20, ..., 180` seconds.
+Checkpoints are scheduled at `entry_time + interval`. The default intervals are
+derived from `OBSERVATION_SECONDS` and `OBSERVATION_INTERVAL_SECONDS`, so the
+defaults are `10, 20, ..., 180` seconds.
+
+Per-entry overrides use `OBSERVATION_HORIZON_RULES`, a JSON object mapping a
+selector to a horizon. Supported selectors are `entry:<signature>:<wallet>`,
+`signature:<signature>`, `mint:<mint>`, `wallet:<wallet>`, and
+`program:<program>`. Precedence is entry, signature, mint, wallet, program,
+then the global default. Values can be:
+
+- An integer total horizon in seconds using the default spacing.
+- `{"seconds": 45, "interval": 15}` for explicit total horizon and spacing.
+- `{"intervals": [5, 15, 45]}` for an explicit checkpoint schedule.
+
+Example:
+
+```json
+{
+  "program:pump_amm": 360,
+  "mint:<mint-address>": {"seconds": 45, "interval": 15},
+  "entry:<signature>:<wallet>": {"intervals": [5, 15, 60, 180]}
+}
+```
+
+The resolved schedule is stored with the observation window and used by
+performance and position reports, so entries with different schedules can be
+compared using their own expected checkpoints and windows. Legacy windows
+without a stored schedule fall back to the global interval spacing filtered by
+their recorded duration. Invalid rule JSON or values fail at startup rather than
+silently changing collection behavior.
 
 - A checkpoint more than 5 seconds late is skipped, not recorded under the wrong
   target time.
 - Backfilled entries whose window has already passed are skipped and recorded in
-  `observations` as `skipped:stale_entry`.
+  `observations` as `skipped:stale_entry`; their planned schedule is retained
+  for audit.
 - `OBSERVE_AFTER_SELL=1` keeps the window running after the wallet sells so the
   post-entry path is not censored by the exit. Set it to `0` to stop at the sell.
 - A value captured from a stale refresh is distinguishable because each

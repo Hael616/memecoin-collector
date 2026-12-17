@@ -83,6 +83,10 @@ Design invariants:
   entry program and every exit program, detect cross-venue exits, and report
   curve-to-pool round trips (`pump.fun` entry to decoded DEX exit) without
   splitting the position at graduation.
+- **Observation horizons are configurable per entry.** Planned checkpoint
+  offsets are resolved from rules by entry, signature, mint, wallet, or
+  program, persisted with each observation window, and reused by performance
+  and position reports instead of assuming one global schedule.
 - **Pools are decoded on-chain** for PumpSwap, Raydium AMM v4/CPMM/CLMM,
   Meteora DLMM, and Orca Whirlpool; other venues use labeled external fallback.
   Pool discovery also runs for direct-DEX entries without a curve account.
@@ -186,6 +190,7 @@ Core settings. The full table is in [docs/configuration.md](docs/configuration.m
 | `DATABASE_PATH` | `data/memecoin_collector.db` | SQLite path |
 | `OBSERVATION_SECONDS` | `180` | Post-entry window |
 | `OBSERVATION_INTERVAL_SECONDS` | `10` | Checkpoint spacing |
+| `OBSERVATION_HORIZON_RULES` | none | Per-entry JSON horizon overrides |
 | `SIGNATURE_BACKFILL_SECONDS` | `0` | Backfill poll interval; `0` disables |
 
 Free-tier starting point:
