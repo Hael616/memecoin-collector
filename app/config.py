@@ -44,6 +44,9 @@ if WALLET_ADDRESS is None and WALLET_ADDRESSES:
 DATABASE_PATH = os.getenv("DATABASE_PATH", "data/memecoin_collector.db")
 API_HOST = os.getenv("API_HOST", "127.0.0.1")
 API_PORT = int(os.getenv("API_PORT", "8080"))
+API_AUTO_START_COLLECTOR = os.getenv(
+    "API_AUTO_START_COLLECTOR", "1"
+).strip().lower() not in {"0", "false", "no", "off"}
 DEMO_DATABASE_PATH = os.getenv(
     "DEMO_DATABASE_PATH", "fixtures/demo_collector.db"
 )

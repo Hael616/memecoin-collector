@@ -4,6 +4,19 @@ const state = {
   wallets: [],
   wallet: null,
   tab: "overview",
+  refreshing: false,
+};
+
+const REFRESH_MS = 5000;
+const COLLECTOR_LABELS = {
+  running: "Collector: running",
+  starting: "Collector: starting…",
+  external: "Collector: running (external)",
+  stopped: "Collector: stopped",
+  disabled: "Collector: auto-start off",
+  not_started: "Collector: idle",
+  not_managed: "Collector: manual",
+  unknown: "Collector: status unavailable",
 };
 
 let renderSeq = 0;
@@ -754,12 +767,15 @@ function renderBacktest(seq) {
   return wrapper;
 }
 
-async function render() {
+async function render(options = {}) {
+  const silent = Boolean(options.silent);
   const seq = ++renderSeq;
-  setError("");
   setActiveTab();
   const view = byId("view");
-  view.replaceChildren(el("div", { class: "loading", text: "Loading reports…" }));
+  if (!silent) {
+    setError("");
+    view.replaceChildren(el("div", { class: "loading", text: "Loading reports…" }));
+  }
   if (!state.wallet && state.tab !== "overview") {
     view.replaceChildren(
       el("div", { class: "empty", text: "No wallets found in the collector database." })
@@ -776,11 +792,47 @@ async function render() {
     if (seq !== renderSeq) return;
     if (content) view.replaceChildren(content);
   } catch (error) {
-    if (seq !== renderSeq) return;
+    if (seq !== renderSeq || silent) return;
     setError(error.message);
     view.replaceChildren(
       el("div", { class: "empty", text: "Unable to load this report." })
     );
+  }
+}
+
+async function updateCollectorStatus() {
+  const node = byId("collector-status");
+  if (!node) return;
+  try {
+    const data = await api("/api/collector");
+    const collectorState = data.state || "unknown";
+    node.dataset.state = collectorState;
+    node.textContent =
+      COLLECTOR_LABELS[collectorState] || `Collector: ${collectorState}`;
+    node.title = `managed=${Boolean(data.managed)} running=${Boolean(data.running)}`;
+  } catch (_error) {
+    node.dataset.state = "unknown";
+    node.textContent = COLLECTOR_LABELS.unknown;
+  }
+}
+
+async function refreshLiveData() {
+  if (document.visibilityState === "hidden" || state.refreshing) return;
+  state.refreshing = true;
+  try {
+    const data = await api("/api/wallets");
+    const wallets = data.wallets || [];
+    if (JSON.stringify(wallets) !== JSON.stringify(state.wallets)) {
+      state.wallets = wallets;
+      populateWalletSelect();
+    }
+    if (state.tab !== "backtest") {
+      await render({ silent: true });
+    }
+  } catch (_error) {
+    // Keep the current view during transient background refresh failures.
+  } finally {
+    state.refreshing = false;
   }
 }
 
@@ -799,6 +851,7 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
+  await updateCollectorStatus();
   try {
     const data = await api("/api/wallets");
     state.wallets = data.wallets || [];
@@ -807,6 +860,10 @@ async function init() {
   }
   populateWalletSelect();
   await render();
+  window.setInterval(() => {
+    updateCollectorStatus();
+    refreshLiveData();
+  }, REFRESH_MS);
 }
 
 document.addEventListener("DOMContentLoaded", init);

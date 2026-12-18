@@ -65,27 +65,49 @@ The demo database also powers the read-only API and dashboard:
 ```bash
 docker run --rm -p 8080:8080 memecoin-collector \
   python -m app.api --database fixtures/demo_collector.db \
-  --host 0.0.0.0 --port 8080
+  --host 0.0.0.0 --port 8080 --no-auto-start
 ```
 
 ## API and dashboard
 
-Start the local read-only API and dashboard:
+Start the local API and dashboard:
 
 ```bash
-python -m app.api --database fixtures/demo_collector.db
+python -m app.api --database fixtures/demo_collector.db --no-auto-start
 # then open http://127.0.0.1:8080
 ```
 
+For live collection against your real database, omit `--no-auto-start` (or use
+the default configured database):
+
+```bash
+python -m app.api --database data/memecoin_collector.db
+```
+
+By default the API checks a cross-process collector lock. If no collector is
+running for that database, it starts a managed collector child
+(`python -m app.main --database <same-db> --backfill-on-start`) and stops that
+child when the API exits. If a collector is already running externally, the API
+reuses it and does not start a second one. The managed collector runs one
+bounded recent-history backfill pass across configured wallets on startup when
+periodic backfill is disabled; set `SIGNATURE_BACKFILL_SECONDS` for continuous
+historical catch-up. Use `--no-auto-start` or `API_AUTO_START_COLLECTOR=0` to
+disable supervision. The sanitized demo fixture path disables auto-start
+automatically.
+
 The dashboard is a static, same-origin page served by the API process and needs
-no Node build, CDN, or external chart library. The API uses Python's standard
-library HTTP server, opens SQLite with `mode=ro`, and skips write migrations.
+no Node build, CDN, or external chart library. It shows the collector status
+badge and refreshes reports and wallet labels every 5 seconds while visible
+(except the backtest form, which refreshes when submitted). The API uses
+Python's standard library HTTP server, opens SQLite with `mode=ro`, and skips
+write migrations; only the managed collector child writes data.
 
 Endpoints:
 
 | Endpoint | Returns |
 | --- | --- |
 | `GET /api/health` | Database readability check |
+| `GET /api/collector` | Collector supervision/run status |
 | `GET /api/wallets` | Available `wallet_1…N` labels |
 | `GET /api/wallet-table` | Per-wallet overview rows |
 | `GET /api/wallets/{label}/performance` | Wallet PnL and mint breakdown |
@@ -127,9 +149,10 @@ Design invariants:
   offsets are resolved from rules by entry, signature, mint, wallet, or
   program, persisted with each observation window, and reused by performance
   and position reports instead of assuming one global schedule.
-- **The API and dashboard are read-only and label-only.** SQLite is opened with
-  `mode=ro` and `query_only`, only GET endpoints exist, every payload reuses the
-  report layer, and raw wallet addresses never leave the database.
+- **The API is read-only, label-only, and supervises collection.** SQLite API
+  access uses `mode=ro` and `query_only`, every payload reuses the report layer,
+  raw wallet addresses never leave the database, and a separate managed child
+  collector starts only when no collector lock is already held.
 - **Pools are decoded on-chain** for PumpSwap, Raydium AMM v4/CPMM/CLMM,
   Meteora DLMM, and Orca Whirlpool; other venues use labeled external fallback.
   Pool discovery also runs for direct-DEX entries without a curve account.
@@ -237,6 +260,7 @@ Core settings. The full table is in [docs/configuration.md](docs/configuration.m
 | `OBSERVATION_HORIZON_RULES` | none | Per-entry JSON horizon overrides |
 | `API_HOST` | `127.0.0.1` | Read-only API bind host |
 | `API_PORT` | `8080` | Read-only API bind port |
+| `API_AUTO_START_COLLECTOR` | `1` | Auto-start collector when API starts and none is running |
 | `SIGNATURE_BACKFILL_SECONDS` | `0` | Backfill poll interval; `0` disables |
 
 Free-tier starting point:

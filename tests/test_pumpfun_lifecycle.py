@@ -739,3 +739,49 @@ def test_backfill_cycle_skips_work_during_rpc_cooldown(monkeypatch):
     assert next_index == 1
     assert calls == []
     assert depth == 0
+
+
+def test_backfill_initial_rotates_once_per_wallet_and_respects_cooldown(
+    monkeypatch,
+):
+    calls = []
+
+    async def fake_cycle(**kwargs):
+        calls.append(
+            (
+                kwargs["start_index"],
+                kwargs["wallets"],
+                kwargs["max_per_cycle"],
+            )
+        )
+        return (kwargs["start_index"] + 1) % len(kwargs["wallets"])
+
+    monkeypatch.setattr(pumpfun, "rpc_cooldown_remaining", lambda: 0.0)
+    monkeypatch.setattr(pumpfun, "backfill_cycle", fake_cycle)
+
+    asyncio.run(
+        pumpfun.backfill_initial(
+            http_client=object(),
+            repository=object(),
+            ingest=object(),
+            wallets=("wallet-a", "wallet-b"),
+            max_per_cycle=2,
+        )
+    )
+
+    assert calls == [
+        (0, ("wallet-a", "wallet-b"), 2),
+        (1, ("wallet-a", "wallet-b"), 2),
+    ]
+
+    calls.clear()
+    monkeypatch.setattr(pumpfun, "rpc_cooldown_remaining", lambda: 5.0)
+    asyncio.run(
+        pumpfun.backfill_initial(
+            http_client=object(),
+            repository=object(),
+            ingest=object(),
+            wallets=("wallet-a",),
+        )
+    )
+    assert calls == []

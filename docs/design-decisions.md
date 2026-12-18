@@ -349,3 +349,29 @@ Requests recompute reports rather than serving cached aggregates, which is fine
 at research scale. There is no built-in authentication or TLS, so remote
 exposure should sit behind a reverse proxy; the default bind is localhost and
 write methods are rejected.
+
+## 21. Dashboard supervises one collector and refreshes live
+
+**Decision.** Acquire a cross-process `flock` lock in the system temp directory
+for each resolved database path when `python -m app.main` runs. When
+`python -m app.api` starts with `API_AUTO_START_COLLECTOR=1` (default), it
+checks that lock; if unlocked it spawns a managed collector child with the same
+database and `--backfill-on-start`, and terminates that child on normal API
+shutdown. If already locked, it reports the collector as external and leaves
+it untouched. The collector runs one rotating recent-history backfill pass when
+periodic backfill is disabled, respecting existing limits and RPC cooldowns.
+The dashboard polls `/api/collector` and active reports every five seconds,
+updating wallet labels and the status badge; the backtest form is exempt.
+
+**Why.** Starting the dashboard should produce both live and recent historical
+data without requiring a second terminal or allowing two collectors to write
+the same database. A lock outside the database path avoids stale PID-file
+cleanup and works for read-only API directories. Bottom-up polling keeps the
+dashboard zero-dependency and works against the read-only API.
+
+**Trade-off.** One collector is supported per database path. A managed child
+is stopped only on graceful API shutdown (Ctrl+C/SIGTERM); a hard kill leaves
+the child running, though the lock still prevents accidental duplicates. The
+dashboard is pull-based with a five-second delay rather than push-based, and
+auto-start is skipped for the sanitized demo fixture or when explicitly
+disabled.

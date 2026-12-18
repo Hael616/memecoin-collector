@@ -20,6 +20,7 @@ All settings are environment variables read through `app/config.py`;
 | `OBSERVATION_HORIZON_RULES` | none | JSON per-entry horizon overrides |
 | `API_HOST` | `127.0.0.1` | Read-only API bind host |
 | `API_PORT` | `8080` | Read-only API bind port |
+| `API_AUTO_START_COLLECTOR` | `1` | Start a collector child when API starts without a running collector |
 | `OBSERVE_AFTER_SELL` | `1` | Keep observing the token after the wallet sells |
 | `SIGNATURE_BACKFILL_SECONDS` | `0` | Signature polling interval; `0` disables it |
 | `SIGNATURE_BACKFILL_LIMIT` | `50` | Signatures fetched per wallet per poll |
@@ -68,17 +69,35 @@ original free-tier behavior.
 The CLI flags `--host`, `--port`, and `--database` override `API_HOST`,
 `API_PORT`, and `DATABASE_PATH`.
 
-- All endpoints are read-only GETs. The database is opened with SQLite
+- Collector supervision is enabled by default when
+  `API_AUTO_START_COLLECTOR=1`. The API checks a cross-process lock keyed by the
+  resolved database path. If a collector already holds it, the API reports
+  `external` and leaves it running. Otherwise it spawns
+  `python -m app.main --database <same-db> --backfill-on-start` as a managed
+  child and stops that child on normal API exit (Ctrl+C or SIGTERM).
+- `--no-auto-start` (or `API_AUTO_START_COLLECTOR=0`) disables spawning. The
+  sanitized demo database path also disables auto-start automatically.
+- The managed collector runs one rotating recent-history backfill pass on
+  startup when `SIGNATURE_BACKFILL_SECONDS=0`; configure periodic backfill for
+  continuous catch-up. A collector already running manually is never restarted
+  or stopped by the API.
+- Collector lock files live under the system temp directory and are derived
+  from a hash of the resolved database path; they never contain wallet data.
+- The dashboard polls `/api/collector`, `/api/wallets`, and the active report
+  endpoint every 5 seconds while the page is visible, updates the collector
+  status badge, and adds newly observed wallet labels automatically. The
+  backtest tab does not auto-rerun over form input.
+- All API handlers are read-only GETs. The database is opened with SQLite
   `mode=ro` plus `PRAGMA query_only=ON`; repository schema creation and
-  migrations are skipped in read-only mode.
+  migrations are skipped in read-only mode. Only the managed collector child
+  writes collection data.
 - Wallets are accepted and returned only as `wallet_1…N` labels. Unknown
   labels and raw wallet addresses return `404` without echoing the input.
 - Invalid query parameters return `400`; writes such as `POST` return `405`.
 - The default bind is `127.0.0.1`. Bind `0.0.0.0` only in a container or behind
   a reverse proxy with authentication/TLS.
 - Static dashboard assets are served from `/` and `/static/` with no external
-  CDN or build step. The page polls report endpoints on navigation and backtest
-  submission.
+  CDN or build step.
 - Read-only mode does not migrate legacy schemas. Run the collector or a report
   command once after upgrading an older database before starting the API.
 

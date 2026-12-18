@@ -15,10 +15,21 @@
           <p class="subtitle">Read-only wallet intelligence dashboard</p>
         </div>
       </div>
-      <label class="wallet-picker">
-        <span>Wallet</span>
-        <select id="wallet-select" aria-label="Select wallet label"></select>
-      </label>
+      <div class="topbar-actions">
+        <div
+          id="collector-status"
+          class="collector-status"
+          data-state="unknown"
+          role="status"
+          aria-live="polite"
+        >
+          Collector: checking…
+        </div>
+        <label class="wallet-picker">
+          <span>Wallet</span>
+          <select id="wallet-select" aria-label="Select wallet label"></select>
+        </label>
+      </div>
     </header>
 
     <main class="shell">

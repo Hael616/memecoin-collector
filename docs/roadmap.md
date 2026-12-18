@@ -7,8 +7,8 @@ roughly in order, with the constraint that each one stays testable offline.
 ## Longer term
 
 All originally planned roadmap items are implemented. Possible later
-extensions include live-push dashboard updates (the current dashboard fetches
-reports on navigation) and authenticated shared hosting behind a reverse proxy.
+extensions include push-based dashboard updates (SSE/WebSocket instead of
+five-second polling) and authenticated shared hosting behind a reverse proxy.
 Open data-coverage limitations are tracked in the [README](../README.md#limitations).
 
 ## Deliberately out of scope

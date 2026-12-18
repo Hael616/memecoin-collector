@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sqlite3
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,13 +12,20 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from app.api.collector_supervisor import CollectorSupervisor
 from app.api.service import (
     ApiError,
     NotFoundError,
     ReportService,
     build_backtest_config,
 )
-from app.config import API_HOST, API_PORT, DATABASE_PATH
+from app.config import (
+    API_AUTO_START_COLLECTOR,
+    API_HOST,
+    API_PORT,
+    DATABASE_PATH,
+    DEMO_DATABASE_PATH,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 _CONTENT_TYPES = {
@@ -30,6 +38,7 @@ _CONTENT_TYPES = {
 class ApiHandler(BaseHTTPRequestHandler):
     service: ReportService
     static_dir: Path = STATIC_DIR
+    supervisor: CollectorSupervisor | None = None
     server_version = "MemecoinCollectorAPI/1.0"
     protocol_version = "HTTP/1.1"
 
@@ -138,6 +147,17 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/health":
                 payload = self.service.health()
+            elif path == "/api/collector":
+                supervisor = self.supervisor
+                payload = (
+                    supervisor.status()
+                    if supervisor is not None
+                    else {
+                        "state": "not_managed",
+                        "running": False,
+                        "managed": False,
+                    }
+                )
             elif path == "/api/wallets":
                 payload = {"wallets": self.service.wallet_labels()}
             elif path == "/api/wallet-table":
@@ -199,6 +219,7 @@ def create_server(
     host: str = API_HOST,
     port: int = API_PORT,
     static_dir: Path | None = None,
+    supervisor: CollectorSupervisor | None = None,
 ) -> ThreadingHTTPServer:
     """Create a bound read-only API server; useful for tests and CLI."""
     service = ReportService(database_path)
@@ -208,10 +229,16 @@ def create_server(
 
     BoundHandler.service = service
     BoundHandler.static_dir = static_dir or STATIC_DIR
+    BoundHandler.supervisor = supervisor
     server = ThreadingHTTPServer((host, port), BoundHandler)
     server.daemon_threads = True
     server.service = service  # type: ignore[attr-defined]
+    server.supervisor = supervisor  # type: ignore[attr-defined]
     return server
+
+
+def _raise_keyboard_interrupt(_signum: int, _frame: Any) -> None:
+    raise KeyboardInterrupt
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -234,22 +261,66 @@ def main(argv: list[str] | None = None) -> int:
         default=API_PORT,
         help="Bind port (default: 8080).",
     )
+    parser.add_argument(
+        "--no-auto-start",
+        action="store_true",
+        help="Do not start the collector automatically when it is not running.",
+    )
     args = parser.parse_args(argv)
+
+    resolved_database = Path(args.database).expanduser().resolve()
+    demo_database = Path(DEMO_DATABASE_PATH).expanduser().resolve()
+    auto_start = (
+        API_AUTO_START_COLLECTOR
+        and not args.no_auto_start
+        and resolved_database != demo_database
+    )
+    supervisor = CollectorSupervisor(
+        args.database,
+        auto_start=auto_start,
+        backfill_on_start=True,
+    )
     try:
+        supervisor.ensure_started()
+        if auto_start and not Path(args.database).exists():
+            if not supervisor.wait_for_database_ready():
+                raise RuntimeError(
+                    "Collector did not initialize the database; "
+                    "check configured wallets and collector logs."
+                )
         server = create_server(
-            args.database, host=args.host, port=args.port
+            args.database,
+            host=args.host,
+            port=args.port,
+            supervisor=supervisor,
         )
-    except (FileNotFoundError, OSError) as error:
+    except (FileNotFoundError, OSError, RuntimeError) as error:
+        supervisor.stop()
         print(f"API failed to start: {error}", file=sys.stderr)
         return 1
     host, port = server.server_address[:2]
     print(f"Read-only API and dashboard listening on http://{host}:{port}")
+    if auto_start:
+        print("Collector auto-start enabled; initial recent-history backfill runs on start.")
+    previous_sigterm = None
+    try:
+        previous_sigterm = signal.signal(
+            signal.SIGTERM, _raise_keyboard_interrupt
+        )
+    except (ValueError, OSError):
+        previous_sigterm = None
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if previous_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, previous_sigterm)
+            except (ValueError, OSError):
+                pass
         server.server_close()
+        supervisor.stop()
     return 0
 
 

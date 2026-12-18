@@ -568,6 +568,46 @@ async def backfill_signatures(
         await asyncio.sleep(SIGNATURE_BACKFILL_SECONDS)
 
 
+async def backfill_initial(
+    *,
+    http_client: httpx.AsyncClient,
+    repository: TradeRepository,
+    ingest: SignatureIngestQueue,
+    wallets: Sequence[str],
+    max_per_cycle: int = SIGNATURE_BACKFILL_MAX_PER_CYCLE,
+) -> None:
+    """Run one rotating pass over wallets when periodic backfill is off.
+
+    This gives a collector auto-started by the dashboard recent historical
+    trades without enabling continuous polling or ignoring RPC cooldowns.
+    """
+    if not wallets:
+        return
+    start_index = 0
+    for _ in range(len(wallets)):
+        if rpc_cooldown_remaining() > 0:
+            break
+        try:
+            start_index = await backfill_cycle(
+                http_client=http_client,
+                repository=repository,
+                ingest=ingest,
+                wallets=wallets,
+                start_index=start_index,
+                max_per_cycle=max_per_cycle,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            log.warning(
+                "backfill_failed",
+                reason="initial_backfill",
+                error=type(error).__name__,
+            )
+            break
+        await asyncio.sleep(0)
+
+
 def subscription_requests(wallets: Sequence[str]) -> list[dict]:
     """Build one logs subscription per wallet.
 
@@ -643,14 +683,18 @@ def make_event_processor(
     return process_event
 
 
-async def monitor_wallet():
-    wallets = watched_wallets(DATABASE_PATH, WALLET_ADDRESSES)
+async def monitor_wallet(
+    database_path: str = DATABASE_PATH,
+    *,
+    backfill_on_start: bool = False,
+):
+    wallets = watched_wallets(database_path, WALLET_ADDRESSES)
     if not wallets:
         raise ValueError("No wallets configured")
 
     configure_logging()
     set_wallet_labels(wallets)
-    repository = TradeRepository(DATABASE_PATH)
+    repository = TradeRepository(database_path)
     market_data = MarketDataLayer()
     observation_tasks = set()
     active_observations: dict[str, set[asyncio.Task]] = {}
@@ -683,9 +727,19 @@ async def monitor_wallet():
                     )
                     await ingest.start()
                     backfill_task = None
+                    initial_backfill_task = None
                     if SIGNATURE_BACKFILL_SECONDS > 0:
                         backfill_task = asyncio.create_task(
                             backfill_signatures(
+                                http_client=http_client,
+                                repository=repository,
+                                ingest=ingest,
+                                wallets=wallets,
+                            )
+                        )
+                    elif backfill_on_start:
+                        initial_backfill_task = asyncio.create_task(
+                            backfill_initial(
                                 http_client=http_client,
                                 repository=repository,
                                 ingest=ingest,
@@ -749,6 +803,11 @@ async def monitor_wallet():
                             backfill_task.cancel()
                             await asyncio.gather(
                                 backfill_task, return_exceptions=True
+                            )
+                        if initial_backfill_task is not None:
+                            initial_backfill_task.cancel()
+                            await asyncio.gather(
+                                initial_backfill_task, return_exceptions=True
                             )
                         if metrics_task is not None:
                             metrics_task.cancel()

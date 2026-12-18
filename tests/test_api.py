@@ -19,9 +19,12 @@ RAW_WALLETS = ("demo-wallet-a", "demo-wallet-b")
 
 
 @contextmanager
-def running_api(database_path: Path):
+def running_api(database_path: Path, supervisor=None):
     server = create_server(
-        str(database_path), host="127.0.0.1", port=0
+        str(database_path),
+        host="127.0.0.1",
+        port=0,
+        supervisor=supervisor,
     )
     thread = threading.Thread(
         target=server.serve_forever, daemon=True
@@ -64,6 +67,14 @@ def test_health_wallets_table_and_dashboard_assets(tmp_path: Path):
             assert health.status_code == 200
             assert health.json() == {"status": "ok"}
 
+            collector = client.get("/api/collector")
+            assert collector.status_code == 200
+            assert collector.json() == {
+                "state": "not_managed",
+                "running": False,
+                "managed": False,
+            }
+
             wallets = client.get("/api/wallets")
             assert wallets.status_code == 200
             assert wallets.json() == {"wallets": ["wallet_1", "wallet_2"]}
@@ -82,6 +93,7 @@ def test_health_wallets_table_and_dashboard_assets(tmp_path: Path):
             assert "text/html" in dashboard.headers["content-type"]
             assert "Memecoin Collector" in dashboard.text
             assert "wallet_1" in dashboard.text
+            assert "collector-status" in dashboard.text
 
             styles = client.get("/static/styles.css")
             assert styles.status_code == 200
@@ -91,6 +103,8 @@ def test_health_wallets_table_and_dashboard_assets(tmp_path: Path):
             assert script.status_code == 200
             assert "javascript" in script.headers["content-type"]
             assert "/api/wallet-table" in script.text
+            assert "/api/collector" in script.text
+            assert "refreshLiveData" in script.text
             for raw_wallet in RAW_WALLETS:
                 assert raw_wallet not in dashboard.text
                 assert raw_wallet not in script.text
@@ -265,6 +279,7 @@ def test_report_service_and_cli_failure(tmp_path: Path, capsys):
             "127.0.0.1",
             "--port",
             "0",
+            "--no-auto-start",
         ]
     )
     assert exit_code == 1
