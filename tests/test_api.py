@@ -3,6 +3,7 @@ import shutil
 import sqlite3
 import threading
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from app.api.server import create_server, main
 from app.api.service import BadRequestError, build_backtest_config
 from app.database.connection import get_connection
 from app.database.repositories import TradeRepository
+from app.models.trade import Trade
 
 FIXTURE_DB = Path(__file__).parent.parent / "fixtures" / "demo_collector.db"
 RAW_WALLETS = ("demo-wallet-a", "demo-wallet-b")
@@ -104,7 +106,10 @@ def test_health_wallets_table_and_dashboard_assets(tmp_path: Path):
             assert "javascript" in script.headers["content-type"]
             assert "/api/wallet-table" in script.text
             assert "/api/collector" in script.text
+            assert "/api/backfill" in script.text
+            assert "renderBackfill" in script.text
             assert "refreshLiveData" in script.text
+            assert 'data-tab="backfill"' in dashboard.text
             for raw_wallet in RAW_WALLETS:
                 assert raw_wallet not in dashboard.text
                 assert raw_wallet not in script.text
@@ -220,6 +225,77 @@ def test_backtest_config_defaults_and_validation():
         build_backtest_config({"max_holding_seconds": "0"})
     with pytest.raises(BadRequestError, match="Invalid require_graduated"):
         build_backtest_config({"require_graduated": "maybe"})
+
+
+def test_backfill_endpoint_reports_settings_cycles_and_backfilled_trades(
+    tmp_path: Path,
+):
+    database = copy_fixture(tmp_path)
+    repository = TradeRepository(str(database))
+    repository.save_backfill_cycle(
+        started_at=datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc),
+        finished_at=datetime(2026, 1, 15, 12, 0, 1, tzinfo=timezone.utc),
+        mode="initial",
+        wallets_checked=2,
+        signatures_scheduled=4,
+        signatures_seen=1,
+        signatures_blocked=2,
+        signatures_invalid=0,
+        deferred_queue_full=False,
+        cooldown_stopped=False,
+        next_index=1,
+        status="ok",
+        error=None,
+    )
+    repository.save_trade(
+        Trade(
+            signature="backfill-sig",
+            timestamp=1767225600,
+            wallet=RAW_WALLETS[1],
+            side="buy",
+            mint="backfill-mint",
+            sol_amount=Decimal("0.5"),
+            token_amount=Decimal("100"),
+            program="pump.fun",
+            latency_ms={"ingest_mode": "backfill"},
+        )
+    )
+
+    with running_api(database) as base_url:
+        with httpx.Client(base_url=base_url, timeout=10.0) as client:
+            response = client.get("/api/backfill")
+            assert response.status_code == 200
+            payload = response.json()
+            assert payload["wallet"] == "all"
+            assert payload["settings"]["periodic_enabled"] is True
+            assert payload["settings"]["backfill_limit"] >= 1
+            assert payload["settings"]["max_per_cycle"] >= 1
+            assert payload["cycles"][0]["mode"] == "initial"
+            assert payload["cycles"][0]["signatures_scheduled"] == 4
+            assert payload["cycles"][0]["signatures_seen"] == 1
+            assert payload["cycles"][0]["signatures_blocked"] == 2
+            assert payload["backfilled_trades"]["total"] == 1
+            assert payload["backfilled_trades"]["by_wallet"] == [
+                {"wallet": "wallet_2", "trades": 1}
+            ]
+            recent = payload["backfilled_trades"]["recent"][0]
+            assert recent["wallet"] == "wallet_2"
+            assert recent["signature"] == "backfill-sig"
+            assert recent["side"] == "buy"
+            for raw_wallet in RAW_WALLETS:
+                assert raw_wallet not in response.text
+
+            filtered = client.get(
+                "/api/backfill", params={"wallet": "wallet_1"}
+            )
+            assert filtered.status_code == 200
+            assert filtered.json()["wallet"] == "wallet_1"
+            assert filtered.json()["backfilled_trades"]["total"] == 0
+
+            unknown = client.get(
+                "/api/backfill", params={"wallet": "wallet_999"}
+            )
+            assert unknown.status_code == 404
 
 
 def test_errors_methods_static_guard_and_unchanged_database(tmp_path: Path):

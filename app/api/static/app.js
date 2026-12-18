@@ -706,6 +706,203 @@ async function executeBacktest(form, results, seq) {
   }
 }
 
+function cycleStatusBadge(status) {
+  if (status === "ok") return badge(status || "ok", "good");
+  if (status === "error") return badge(status, "bad");
+  return badge(status || "unknown", "warn");
+}
+
+async function renderBackfill(seq) {
+  const data = await api("/api/backfill");
+  if (seq !== renderSeq) return null;
+  const settings = data.settings || {};
+  const cycles = data.cycles || [];
+  const backfilled = data.backfilled_trades || {};
+  const latest = cycles[0] || null;
+
+  const settingsStats = statsGrid([
+    [
+      "Poll interval",
+      settings.periodic_enabled
+        ? `${fmtNumber(settings.backfill_seconds, 0)}s between cycles`
+        : "Disabled (0)",
+    ],
+    ["Recent signatures per wallet", fmtInt(settings.backfill_limit)],
+    ["Max queued per cycle (all wallets)", fmtInt(settings.max_per_cycle)],
+    [
+      "Periodic polling",
+      settings.periodic_enabled ? "On" : "Off",
+      settings.periodic_enabled ? "tone-good" : "tone-warn",
+    ],
+    [
+      "Startup pass when periodic is off",
+      settings.initial_pass_when_periodic_off ? "Enabled" : "Disabled",
+    ],
+    ["Deep history pagination", "Not implemented (latest page only)"],
+  ]);
+
+  const latestStats = latest
+    ? statsGrid([
+        ["Last cycle finished", fmtTime(latest.finished_at)],
+        ["Mode", latest.mode],
+        ["Status", latest.status],
+        ["Wallets checked", fmtInt(latest.wallets_checked)],
+        ["Signatures queued", fmtInt(latest.signatures_scheduled)],
+        ["Already seen skipped", fmtInt(latest.signatures_seen)],
+        ["Already queued skipped", fmtInt(latest.signatures_blocked)],
+        ["Queue full deferral", latest.deferred_queue_full ? "Yes" : "No"],
+        ["Cooldown stopped", latest.cooldown_stopped ? "Yes" : "No"],
+      ])
+    : el("div", {
+        class: "empty",
+        text: "No backfill cycles recorded yet. Start the dashboard/collector and the first cycle will appear here.",
+      });
+
+  const cycleColumns = [
+    { label: "Finished", render: (row) => fmtTime(row.finished_at) },
+    { label: "Mode", key: "mode" },
+    { label: "Status", render: (row) => cycleStatusBadge(row.status) },
+    { label: "Wallets", key: "wallets_checked", className: "num" },
+    { label: "Queued", key: "signatures_scheduled", className: "num" },
+    { label: "Seen skipped", key: "signatures_seen", className: "num" },
+    { label: "Queued skipped", key: "signatures_blocked", className: "num" },
+    { label: "Invalid", key: "signatures_invalid", className: "num" },
+    {
+      label: "Queue full",
+      className: "num",
+      render: (row) => (row.deferred_queue_full ? "yes" : "no"),
+    },
+    {
+      label: "Cooldown",
+      className: "num",
+      render: (row) => (row.cooldown_stopped ? "yes" : "no"),
+    },
+    { label: "Error", render: (row) => row.error || "—" },
+  ];
+
+  const byWallet = backfilled.by_wallet || [];
+  const tradeColumns = [
+    { label: "Time", render: (row) => row.timestamp_human || fmtTime(row.timestamp) },
+    { label: "Wallet", key: "wallet" },
+    {
+      label: "Side",
+      render: (row) => badge(row.side, row.side === "buy" ? "good" : "warn"),
+    },
+    { label: "Mint", render: (row) => short(row.mint, 12) },
+    { label: "Program", key: "program" },
+    {
+      label: "SOL",
+      className: "num",
+      render: (row) => fmtSol(row.sol_amount, { signed: false }),
+    },
+    {
+      label: "Tokens",
+      className: "num",
+      render: (row) => fmtNumber(Math.abs(Number(row.token_amount || 0)), 4),
+    },
+    { label: "Signature", render: (row) => short(row.signature, 14) },
+  ];
+
+  const explanation = el(
+    "div",
+    { class: "stack" },
+    el("p", {
+      class: "muted",
+      text: "Backfill is the collector's catch-up poller. It asks Solana for recent transaction signatures for each watched wallet, queues ones it has not seen before, and parses them with the same trade detector as live events.",
+    }),
+    el(
+      "div",
+      { class: "two-col" },
+      el(
+        "div",
+        { class: "callout" },
+        el("h3", { text: "Live WebSocket stream" }),
+        el(
+          "ul",
+          {},
+          el("li", { text: "Receives transactions as they happen while connected." }),
+          el("li", { text: "Only covers watched wallets, not every Pump.fun trade globally." }),
+          el("li", { text: "Can miss activity during startup, disconnects, restarts, or queue overflow." })
+        )
+      ),
+      el(
+        "div",
+        { class: "callout" },
+        el("h3", { text: "Backfill catch-up poller" }),
+        el(
+          "ul",
+          {},
+          el("li", { text: `Polls recent signatures every ${fmtNumber(settings.backfill_seconds, 0)}s across watched wallets.` }),
+          el("li", { text: `Checks up to the latest ${fmtInt(settings.backfill_limit)} signatures per wallet request.` }),
+          el("li", { text: `Queues at most ${fmtInt(settings.max_per_cycle)} unseen signatures per cycle globally and rotates wallets.` }),
+          el("li", { text: "Skips signatures already processed as (signature, wallet) and respects RPC rate-limit cooldowns." })
+        )
+      )
+    ),
+    el(
+      "ol",
+      { class: "explain-list" },
+      el("li", { text: "Backfill does not replace live collection; it fills gaps and recent history." }),
+      el("li", { text: "Backfilled trades are saved exactly like live trades, but old entries whose checkpoint window passed are marked skipped:stale_entry rather than given fake observations." }),
+      el("li", { text: "Current backfill does not paginate past the newest per-wallet page; deeper history support would need cursor pagination." }),
+      el("li", { text: "Changing backfill environment settings requires restarting the dashboard/collector process." })
+    )
+  );
+
+  const backfillSummary = statsGrid([
+    ["Backfilled trades recorded", fmtInt(backfilled.total)],
+    ["Tracked wallets with backfill trades", fmtInt(byWallet.length)],
+  ]);
+
+  return el(
+    "div",
+    { class: "stack" },
+    panel(
+      "Backfill",
+      "Understand what catch-up polling does and inspect recent cycles",
+      explanation
+    ),
+    panel(
+      "Current settings",
+      "Loaded from the collector environment at process start",
+      settingsStats
+    ),
+    panel(
+      "Latest cycle",
+      latest ? "Most recent backfill poll" : "No cycles recorded yet",
+      latestStats,
+      cycles.length
+        ? el(
+            "div",
+            {},
+            subheading("Recent backfill cycles"),
+            table(cycleColumns, cycles)
+          )
+        : null
+    ),
+    panel(
+      "Backfilled trades",
+      "Across all wallets · trades detected with ingest_mode=backfill (live trades are not listed here)",
+      backfillSummary,
+      byWallet.length
+        ? el(
+            "div",
+            { class: "pill-row" },
+            byWallet.map((row) =>
+              badge(`${row.wallet}: ${fmtInt(row.trades)} trade${row.trades === 1 ? "" : "s"}`)
+            )
+          )
+        : el("p", {
+            class: "muted",
+            text: "No backfilled trades recorded yet. They appear only when backfill finds an unseen signature that parses as a trade.",
+          }),
+      (backfilled.recent || []).length
+        ? table(tradeColumns, backfilled.recent)
+        : null
+    )
+  );
+}
+
 function renderBacktest(seq) {
   const form = el(
     "form",
@@ -788,6 +985,7 @@ async function render(options = {}) {
     else if (state.tab === "wallet") content = await renderWallet(seq);
     else if (state.tab === "positions") content = await renderPositions(seq);
     else if (state.tab === "post") content = await renderPostEntry(seq);
+    else if (state.tab === "backfill") content = await renderBackfill(seq);
     else if (state.tab === "backtest") content = renderBacktest(seq);
     if (seq !== renderSeq) return;
     if (content) view.replaceChildren(content);

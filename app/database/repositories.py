@@ -138,6 +138,22 @@ class TradeRepository:
                     seen_at TEXT NOT NULL,
                     PRIMARY KEY (signature, wallet)
                 );
+                CREATE TABLE IF NOT EXISTS backfill_cycles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    wallets_checked INTEGER NOT NULL DEFAULT 0,
+                    signatures_scheduled INTEGER NOT NULL DEFAULT 0,
+                    signatures_seen INTEGER NOT NULL DEFAULT 0,
+                    signatures_blocked INTEGER NOT NULL DEFAULT 0,
+                    signatures_invalid INTEGER NOT NULL DEFAULT 0,
+                    deferred_queue_full INTEGER NOT NULL DEFAULT 0,
+                    cooldown_stopped INTEGER NOT NULL DEFAULT 0,
+                    next_index INTEGER,
+                    status TEXT NOT NULL DEFAULT 'ok',
+                    error TEXT
+                );
 				""")
             columns = {
                 row["name"]
@@ -1294,6 +1310,100 @@ class TradeRepository:
                 )
             )
         return snapshots
+
+    def save_backfill_cycle(
+        self,
+        *,
+        started_at: datetime,
+        finished_at: datetime,
+        mode: str,
+        wallets_checked: int = 0,
+        signatures_scheduled: int = 0,
+        signatures_seen: int = 0,
+        signatures_blocked: int = 0,
+        signatures_invalid: int = 0,
+        deferred_queue_full: bool = False,
+        cooldown_stopped: bool = False,
+        next_index: int | None = None,
+        status: str = "ok",
+        error: str | None = None,
+    ) -> None:
+        """Persist one bounded backfill cycle for dashboard diagnostics."""
+        with self._connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO backfill_cycles (
+                    started_at, finished_at, mode, wallets_checked,
+                    signatures_scheduled, signatures_seen,
+                    signatures_blocked, signatures_invalid,
+                    deferred_queue_full, cooldown_stopped,
+                    next_index, status, error
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    started_at.isoformat(),
+                    finished_at.isoformat(),
+                    mode,
+                    int(wallets_checked),
+                    int(signatures_scheduled),
+                    int(signatures_seen),
+                    int(signatures_blocked),
+                    int(signatures_invalid),
+                    int(bool(deferred_queue_full)),
+                    int(bool(cooldown_stopped)),
+                    next_index,
+                    status,
+                    error,
+                ),
+            )
+            connection.execute(
+                """
+                DELETE FROM backfill_cycles
+                WHERE id <= (
+                    SELECT id FROM backfill_cycles
+                    ORDER BY id DESC
+                    LIMIT 1 OFFSET 500
+                )
+                """
+            )
+
+    def get_backfill_cycles(self, *, limit: int = 30) -> list[dict]:
+        """Return recent backfill cycles newest first without wallet addresses."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT id, started_at, finished_at, mode, wallets_checked,
+                       signatures_scheduled, signatures_seen,
+                       signatures_blocked, signatures_invalid,
+                       deferred_queue_full, cooldown_stopped,
+                       next_index, status, error
+                FROM backfill_cycles
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+        cycles: list[dict] = []
+        for row in rows:
+            cycles.append(
+                {
+                    "id": row["id"],
+                    "started_at": row["started_at"],
+                    "finished_at": row["finished_at"],
+                    "mode": row["mode"],
+                    "wallets_checked": row["wallets_checked"],
+                    "signatures_scheduled": row["signatures_scheduled"],
+                    "signatures_seen": row["signatures_seen"],
+                    "signatures_blocked": row["signatures_blocked"],
+                    "signatures_invalid": row["signatures_invalid"],
+                    "deferred_queue_full": bool(row["deferred_queue_full"]),
+                    "cooldown_stopped": bool(row["cooldown_stopped"]),
+                    "next_index": row["next_index"],
+                    "status": row["status"],
+                    "error": row["error"],
+                }
+            )
+        return cycles
 
     def get_observation_durations(
         self, wallet: str | None = None

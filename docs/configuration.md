@@ -159,12 +159,23 @@ silently changing collection behavior.
 
 - At most `SIGNATURE_BACKFILL_MAX_PER_CYCLE` signatures are scheduled per cycle
   across all wallets.
+- `SIGNATURE_BACKFILL_LIMIT` bounds the recent signatures requested per wallet
+  per cycle; the current implementation does not paginate past the newest page.
 - Wallet priority rotates so no wallet is permanently starved.
 - Scheduling pauses while the RPC is cooling down after a rate-limit response.
 - `seen_signatures` records `(signature, wallet)` so a signature is processed
   once per wallet, including when it is a non-trade for that wallet.
 - Live WebSocket events are processed immediately; backfill is the catch-up
   path, not the primary source.
+- Each completed/error cycle is recorded in `backfill_cycles` with mode
+  (`periodic` or `initial`), wallets checked, signatures queued, skipped
+  already-seen/already-queued/invalid counts, queue-full/cooldown flags, status,
+  and error type. The newest 500 rows are retained; no wallet addresses are
+  stored in the cycle table.
+- `GET /api/backfill` and the dashboard's dedicated Backfill tab explain the
+  difference between live and catch-up collection, show current settings and
+  cycle telemetry, and list trades recorded with `ingest_mode=backfill`
+  (labeled by wallet). Restart the dashboard/collector after changing settings.
 
 A stable free-tier starting point is:
 

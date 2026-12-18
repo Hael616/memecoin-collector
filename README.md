@@ -98,7 +98,9 @@ automatically.
 The dashboard is a static, same-origin page served by the API process and needs
 no Node build, CDN, or external chart library. It shows the collector status
 badge and refreshes reports and wallet labels every 5 seconds while visible
-(except the backtest form, which refreshes when submitted). The API uses
+(except the backtest form, which refreshes when submitted). The Backfill tab
+explains live-versus-catch-up collection and shows current limits, latest and
+recent cycle telemetry, and backfilled trades across wallets. The API uses
 Python's standard library HTTP server, opens SQLite with `mode=ro`, and skips
 write migrations; only the managed collector child writes data.
 
@@ -114,6 +116,7 @@ Endpoints:
 | `GET /api/wallets/{label}/intelligence` | Consistency, latency, ranges, graduation |
 | `GET /api/positions?wallet={label}` | FIFO positions and venue transitions |
 | `GET /api/post-entry?wallet={label}` | MFE/MAE, horizons, per-entry checkpoints |
+| `GET /api/backfill?wallet={label}` | Settings, recent cycles, backfilled trades |
 | `GET /api/backtest?wallet={label}&...` | Configurable copy-entry backtest |
 
 All endpoints are GET-only. Wallets are addressed and returned only by label;
@@ -290,6 +293,7 @@ Structured logs and periodic metric summaries are configured with `LOG_LEVEL`,
 | `observation_snapshots` | Token state and activity per checkpoint |
 | `wallets` | Fomo/discovered wallet registry |
 | `seen_signatures` | Per-wallet backfill memory |
+| `backfill_cycles` | Recent backfill cycle diagnostics (counts, no addresses) |
 
 Amounts are `Decimal` and stored as decimal `TEXT`. Older databases are
 migrated on open.

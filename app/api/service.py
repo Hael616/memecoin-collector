@@ -7,6 +7,7 @@ addressed and returned only by their stable `wallet_1...N` labels.
 
 from __future__ import annotations
 
+import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
@@ -17,6 +18,11 @@ from app.analytics.intelligence import build_intelligence
 from app.analytics.positions import reconstruct_positions, report_to_dict
 from app.analytics.wallet_stats import load_performance as load_wallet_performance
 from app.analytics.wallet_table import build_rows
+from app.config import (
+    SIGNATURE_BACKFILL_LIMIT,
+    SIGNATURE_BACKFILL_MAX_PER_CYCLE,
+    SIGNATURE_BACKFILL_SECONDS,
+)
 from app.database.connection import get_connection
 from app.database.repositories import TradeRepository
 from app.observation.performance import load_performance as load_post_performance
@@ -289,6 +295,66 @@ class ReportService:
         if label:
             payload["wallet"] = label
         return payload
+
+    def backfill(self, label: str | None = None) -> dict[str, Any]:
+        wallets, labels, reverse = self._labels_and_reverse()
+        wallet = None
+        if label:
+            wallet = reverse.get(label)
+            if wallet is None:
+                raise NotFoundError("Wallet label not found")
+
+        repository = TradeRepository(self.database_path, read_only=True)
+        try:
+            cycles = repository.get_backfill_cycles(limit=30)
+        except sqlite3.OperationalError:
+            cycles = []
+        trades = repository.get_trades(wallet)
+        backfilled = [
+            trade
+            for trade in trades
+            if (trade.latency_ms or {}).get("ingest_mode") == "backfill"
+        ]
+        backfilled.sort(
+            key=lambda trade: (trade.timestamp or 0, trade.signature),
+            reverse=True,
+        )
+        by_wallet: dict[str, int] = defaultdict(int)
+        for trade in backfilled:
+            by_wallet[labels.get(trade.wallet, "wallet_other")] += 1
+        recent = [
+            {
+                "wallet": labels.get(trade.wallet, "wallet_other"),
+                "signature": trade.signature,
+                "mint": trade.mint,
+                "side": trade.side,
+                "program": trade.program,
+                "timestamp": trade.timestamp,
+                "timestamp_human": trade.timestamp_human,
+                "sol_amount": str(trade.sol_amount),
+                "token_amount": str(trade.token_amount),
+            }
+            for trade in backfilled[:25]
+        ]
+        return {
+            "wallet": label or "all",
+            "settings": {
+                "backfill_seconds": SIGNATURE_BACKFILL_SECONDS,
+                "backfill_limit": SIGNATURE_BACKFILL_LIMIT,
+                "max_per_cycle": SIGNATURE_BACKFILL_MAX_PER_CYCLE,
+                "periodic_enabled": SIGNATURE_BACKFILL_SECONDS > 0,
+                "initial_pass_when_periodic_off": True,
+            },
+            "cycles": cycles,
+            "backfilled_trades": {
+                "total": len(backfilled),
+                "by_wallet": [
+                    {"wallet": wallet_label, "trades": count}
+                    for wallet_label, count in sorted(by_wallet.items())
+                ],
+                "recent": recent,
+            },
+        }
 
     def backtest(
         self,

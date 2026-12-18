@@ -375,3 +375,29 @@ the child running, though the lock still prevents accidental duplicates. The
 dashboard is pull-based with a five-second delay rather than push-based, and
 auto-start is skipped for the sanitized demo fixture or when explicitly
 disabled.
+
+
+## 22. Backfill diagnostics are persisted and explained in a dedicated tab
+
+**Decision.** Record every completed or failed non-cancelled backfill cycle in
+`backfill_cycles` with counts only (mode, wallets checked, queued, seen/queued/
+invalid skips, queue-full/cooldown flags, next rotation index, status, error
+type), retaining the newest 500 rows. Expose a read-only `/api/backfill`
+endpoint with current backfill environment settings, recent cycles, and trades
+recorded with `ingest_mode=backfill` aggregated/labeled without wallet addresses.
+Add a separate Backfill dashboard tab that explains live WebSocket collection
+versus catch-up polling, documents current limits and non-pagination, shows the
+latest cycle and cycle history, and lists recent backfilled trades.
+
+**Why.** Backfill behavior was previously visible only as log lines or as
+trades appearing unexpectedly. A dedicated view makes it clear what is being
+polled, why historical trades can appear, whether a cycle was blocked by a full
+queue or RPC cooldown, and which trades came from catch-up rather than live
+streaming. Persisting counts keeps diagnostics available to the separate
+read-only API process without exposing addresses.
+
+**Trade-off.** Backfill telemetry adds one small SQLite insert per cycle and is
+pruned to a bounded history; very frequent polling still writes periodically.
+The UI reports process-start environment settings and does not edit them, and
+the dashboard text explicitly calls out that backfill currently checks only the
+latest per-wallet signature page rather than full paginated history.

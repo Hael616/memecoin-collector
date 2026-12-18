@@ -478,6 +478,48 @@ def release_observation(
     asyncio.create_task(market_data.stop_tracking(mint))
 
 
+def _record_backfill_cycle(
+    repository: Any,
+    *,
+    started_at: datetime,
+    mode: str,
+    status: str,
+    error_name: str | None,
+    wallets_checked: int,
+    signatures_scheduled: int,
+    signatures_seen: int,
+    signatures_blocked: int,
+    signatures_invalid: int,
+    deferred_queue_full: bool,
+    cooldown_stopped: bool,
+    next_index: int,
+) -> None:
+    save = getattr(repository, "save_backfill_cycle", None)
+    if not callable(save):
+        return
+    try:
+        save(
+            started_at=started_at,
+            finished_at=datetime.now(timezone.utc),
+            mode=mode,
+            wallets_checked=wallets_checked,
+            signatures_scheduled=signatures_scheduled,
+            signatures_seen=signatures_seen,
+            signatures_blocked=signatures_blocked,
+            signatures_invalid=signatures_invalid,
+            deferred_queue_full=deferred_queue_full,
+            cooldown_stopped=cooldown_stopped,
+            next_index=next_index,
+            status=status,
+            error=error_name,
+        )
+    except Exception as error:
+        log.warning(
+            "backfill_cycle_record_failed",
+            error=type(error).__name__,
+        )
+
+
 async def backfill_cycle(
     *,
     http_client: httpx.AsyncClient,
@@ -486,6 +528,7 @@ async def backfill_cycle(
     wallets: Sequence[str],
     start_index: int,
     max_per_cycle: int,
+    mode: str = "periodic",
 ) -> int:
     """Schedule at most `max_per_cycle` signatures, rotating wallet priority.
 
@@ -494,54 +537,96 @@ async def backfill_cycle(
     endpoint throttles. The next cycle starts at the next wallet so no wallet
     is permanently skipped.
     """
-    if not wallets:
-        return 0
-
-    ordered = list(wallets[start_index:]) + list(wallets[:start_index])
-    next_index = (start_index + 1) % len(wallets)
+    started_at = datetime.now(timezone.utc)
+    next_index = (start_index + 1) % len(wallets) if wallets else 0
+    wallets_checked = 0
     scheduled = 0
+    signatures_seen = 0
+    signatures_blocked = 0
+    signatures_invalid = 0
+    deferred_queue_full = False
+    cooldown_stopped = False
+    status = "ok"
+    error_name: str | None = None
+    try:
+        if not wallets:
+            return 0
 
-    for wallet_address in ordered:
-        if scheduled >= max_per_cycle:
-            break
-        if rpc_cooldown_remaining() > 0:
-            break
-
-        remaining = max_per_cycle - scheduled
-        recent = await get_recent_signatures(
-            wallet_address,
-            http_client,
-            limit=max(1, min(SIGNATURE_BACKFILL_LIMIT, remaining)),
-        )
-        # getSignaturesForAddress returns newest first; replay oldest first so
-        # buys are scheduled before the sells that close them.
-        for item in reversed(recent):
+        ordered = list(wallets[start_index:]) + list(wallets[:start_index])
+        for wallet_address in ordered:
             if scheduled >= max_per_cycle:
                 break
-            signature = item.get("signature")
-            if (
-                not signature
-                or ingest.blocked(signature)
-                or repository.has_seen_signature(signature, wallet_address)
-            ):
-                continue
-            event = SignatureEvent(
-                signature=signature,
-                received_wall_time=time.time(),
-                received_monotonic=time.monotonic(),
-                ingest_mode="backfill",
-                wallet=wallet_address,
+            if rpc_cooldown_remaining() > 0:
+                cooldown_stopped = True
+                break
+
+            wallets_checked += 1
+            remaining = max_per_cycle - scheduled
+            recent = await get_recent_signatures(
+                wallet_address,
+                http_client,
+                limit=max(1, min(SIGNATURE_BACKFILL_LIMIT, remaining)),
             )
-            if not ingest.enqueue(event):
-                increment("backfill_deferred", reason="queue_full")
-                return next_index
-            increment("signatures_received", source="backfill")
-            scheduled += 1
+            # getSignaturesForAddress returns newest first; replay oldest first so
+            # buys are scheduled before the sells that close them.
+            for item in reversed(recent):
+                if scheduled >= max_per_cycle:
+                    break
+                signature = item.get("signature")
+                if not signature:
+                    signatures_invalid += 1
+                    continue
+                if ingest.blocked(signature):
+                    signatures_blocked += 1
+                    continue
+                if repository.has_seen_signature(signature, wallet_address):
+                    signatures_seen += 1
+                    continue
+                event = SignatureEvent(
+                    signature=signature,
+                    received_wall_time=time.time(),
+                    received_monotonic=time.monotonic(),
+                    ingest_mode="backfill",
+                    wallet=wallet_address,
+                )
+                if not ingest.enqueue(event):
+                    increment("backfill_deferred", reason="queue_full")
+                    deferred_queue_full = True
+                    status = "queue_full"
+                    return next_index
+                increment("signatures_received", source="backfill")
+                scheduled += 1
 
-        if rpc_cooldown_remaining() > 0:
-            break
-
-    return next_index
+            if rpc_cooldown_remaining() > 0:
+                cooldown_stopped = True
+                break
+        if cooldown_stopped:
+            status = "cooldown"
+        return next_index
+    except asyncio.CancelledError:
+        status = "cancelled"
+        raise
+    except Exception as error:
+        status = "error"
+        error_name = type(error).__name__
+        raise
+    finally:
+        if status != "cancelled":
+            _record_backfill_cycle(
+                repository,
+                started_at=started_at,
+                mode=mode,
+                status=status,
+                error_name=error_name,
+                wallets_checked=wallets_checked,
+                signatures_scheduled=scheduled,
+                signatures_seen=signatures_seen,
+                signatures_blocked=signatures_blocked,
+                signatures_invalid=signatures_invalid,
+                deferred_queue_full=deferred_queue_full,
+                cooldown_stopped=cooldown_stopped,
+                next_index=next_index,
+            )
 
 
 async def backfill_signatures(
@@ -595,6 +680,7 @@ async def backfill_initial(
                 wallets=wallets,
                 start_index=start_index,
                 max_per_cycle=max_per_cycle,
+                mode="initial",
             )
         except asyncio.CancelledError:
             raise

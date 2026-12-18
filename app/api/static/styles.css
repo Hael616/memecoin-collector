@@ -420,6 +420,50 @@ tbody tr:last-child td {
   gap: 18px;
 }
 
+.callout {
+  padding: 15px 16px;
+  background: rgba(11, 16, 32, 0.4);
+  border: 1px solid rgba(38, 49, 79, 0.9);
+  border-radius: 11px;
+}
+
+.callout h3 {
+  margin: 0 0 8px;
+  color: #d6e2ff;
+  font-size: 14px;
+}
+
+.callout p,
+.callout ul {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.callout ul,
+.explain-list {
+  padding-left: 18px;
+}
+
+.callout li + li,
+.explain-list li + li {
+  margin-top: 5px;
+}
+
+.explain-list {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+
 .stack {
   display: grid;
   gap: 18px;

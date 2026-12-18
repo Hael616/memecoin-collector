@@ -785,3 +785,57 @@ def test_backfill_initial_rotates_once_per_wallet_and_respects_cooldown(
         )
     )
     assert calls == []
+
+
+def test_backfill_cycle_records_telemetry(tmp_path, monkeypatch):
+    from app.database.repositories import TradeRepository
+
+    repository = TradeRepository(str(tmp_path / "collector.db"))
+    repository.mark_signature_seen("seen-1", ("wallet-a",))
+
+    async def fake_recent_signatures(wallet_address, client, *, limit=50):
+        return [
+            {"signature": "new-1"},
+            {"signature": "seen-1"},
+            {"signature": None},
+        ]
+
+    monkeypatch.setattr(
+        pumpfun, "get_recent_signatures", fake_recent_signatures
+    )
+    monkeypatch.setattr(pumpfun, "rpc_cooldown_remaining", lambda: 0.0)
+    monkeypatch.setattr(pumpfun, "SIGNATURE_BACKFILL_LIMIT", 5)
+
+    async def scenario():
+        async def process(event):
+            return True
+
+        ingest = SignatureIngestQueue(process, maxsize=4, worker_count=1)
+        await ingest.start()
+        next_index = await pumpfun.backfill_cycle(
+            http_client=object(),
+            repository=repository,
+            ingest=ingest,
+            wallets=("wallet-a",),
+            start_index=0,
+            max_per_cycle=10,
+            mode="initial",
+        )
+        await ingest.queue.join()
+        await ingest.stop()
+        return next_index
+
+    assert asyncio.run(scenario()) == 0
+    cycles = repository.get_backfill_cycles()
+    assert len(cycles) == 1
+    cycle = cycles[0]
+    assert cycle["mode"] == "initial"
+    assert cycle["status"] == "ok"
+    assert cycle["wallets_checked"] == 1
+    assert cycle["signatures_scheduled"] == 1
+    assert cycle["signatures_seen"] == 1
+    assert cycle["signatures_invalid"] == 1
+    assert cycle["signatures_blocked"] == 0
+    assert cycle["deferred_queue_full"] is False
+    assert cycle["cooldown_stopped"] is False
+    assert cycle["next_index"] == 0

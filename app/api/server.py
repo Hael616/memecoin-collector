@@ -166,6 +166,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                 payload = self.service.positions(query.get("wallet") or None)
             elif path == "/api/post-entry":
                 payload = self.service.post_entry(query.get("wallet") or None)
+            elif path == "/api/backfill":
+                payload = self.service.backfill(query.get("wallet") or None)
             elif path == "/api/backtest":
                 config = build_backtest_config(query)
                 payload = self.service.backtest(
