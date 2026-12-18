@@ -72,13 +72,20 @@ class WalletRow:
 
 
 def build_rows(
-    database_path: str, wallets: Sequence[str] | None = None
+    database_path: str,
+    wallets: Sequence[str] | None = None,
+    *,
+    read_only: bool = False,
 ) -> list[WalletRow]:
     wallets = wallets or WALLET_ADDRESSES
     rows: list[WalletRow] = []
     for index, wallet in enumerate(wallets, start=1):
-        wallet_performance = load_wallet_performance(database_path, wallet)
-        post = load_post_performance(database_path, wallet)
+        wallet_performance = load_wallet_performance(
+            database_path, wallet, read_only=read_only
+        )
+        post = load_post_performance(
+            database_path, wallet, read_only=read_only
+        )
         rows.append(
             WalletRow(
                 label=f"wallet_{index}",

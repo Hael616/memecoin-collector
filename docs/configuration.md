@@ -18,6 +18,8 @@ All settings are environment variables read through `app/config.py`;
 | `OBSERVATION_SECONDS` | `180` | Total post-entry observation window |
 | `OBSERVATION_INTERVAL_SECONDS` | `10` | Spacing between checkpoints |
 | `OBSERVATION_HORIZON_RULES` | none | JSON per-entry horizon overrides |
+| `API_HOST` | `127.0.0.1` | Read-only API bind host |
+| `API_PORT` | `8080` | Read-only API bind port |
 | `OBSERVE_AFTER_SELL` | `1` | Keep observing the token after the wallet sells |
 | `SIGNATURE_BACKFILL_SECONDS` | `0` | Signature polling interval; `0` disables it |
 | `SIGNATURE_BACKFILL_LIMIT` | `50` | Signatures fetched per wallet per poll |
@@ -59,6 +61,26 @@ original free-tier behavior.
   connects to the next usable endpoint and resubscribes all wallets.
 - Logs and metrics identify providers as `provider_1`, `provider_2`, …; request
   URLs and API keys are never logged.
+
+## API and dashboard
+
+`python -m app.api` serves JSON reports and a static dashboard from one process.
+The CLI flags `--host`, `--port`, and `--database` override `API_HOST`,
+`API_PORT`, and `DATABASE_PATH`.
+
+- All endpoints are read-only GETs. The database is opened with SQLite
+  `mode=ro` plus `PRAGMA query_only=ON`; repository schema creation and
+  migrations are skipped in read-only mode.
+- Wallets are accepted and returned only as `wallet_1…N` labels. Unknown
+  labels and raw wallet addresses return `404` without echoing the input.
+- Invalid query parameters return `400`; writes such as `POST` return `405`.
+- The default bind is `127.0.0.1`. Bind `0.0.0.0` only in a container or behind
+  a reverse proxy with authentication/TLS.
+- Static dashboard assets are served from `/` and `/static/` with no external
+  CDN or build step. The page polls report endpoints on navigation and backtest
+  submission.
+- Read-only mode does not migrate legacy schemas. Run the collector or a report
+  command once after upgrading an older database before starting the API.
 
 ## Observation window
 

@@ -326,3 +326,26 @@ deterministic rather than dynamic. Stored legacy rows still depend on the
 current global spacing at report time when no schedule was persisted. An empty
 or invalid schedule is rejected during rule parsing so a typo cannot silently
 disable observation collection.
+
+## 20. API and dashboard are read-only, stdlib-only, and label-only
+
+**Decision.** Serve JSON reports and a vanilla static dashboard from a
+`ThreadingHTTPServer` in `app/api/`. Reuse the existing report loaders with a
+`read_only=True` path that opens SQLite via `file:…?mode=ro` plus
+`PRAGMA query_only=ON` and skips repository schema creation/migrations. Expose
+GET-only endpoints for wallet table, performance, intelligence, positions,
+post-entry performance, and backtest. Address and return wallets exclusively as
+`wallet_1…N` labels. Serve dashboard HTML/CSS/JS from the same origin.
+
+**Why.** A research dashboard should not add a web framework, Node build chain,
+or outbound CDN dependency to a local collector, and it must not mutate the
+database the collector is writing. Label-only JSON makes the dashboard safe to
+share without leaking configured wallet addresses. Recomputing from existing
+report functions keeps API, CLI, and demo numbers identical.
+
+**Trade-off.** The read-only API will not migrate an older schema; users must
+open the database with a writable collector/report path once after an upgrade.
+Requests recompute reports rather than serving cached aggregates, which is fine
+at research scale. There is no built-in authentication or TLS, so remote
+exposure should sit behind a reverse proxy; the default bind is localhost and
+write methods are rejected.

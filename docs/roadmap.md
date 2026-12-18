@@ -6,7 +6,10 @@ roughly in order, with the constraint that each one stays testable offline.
 
 ## Longer term
 
-- A read-only API layer over the reports for a dashboard.
+All originally planned roadmap items are implemented. Possible later
+extensions include live-push dashboard updates (the current dashboard fetches
+reports on navigation) and authenticated shared hosting behind a reverse proxy.
+Open data-coverage limitations are tracked in the [README](../README.md#limitations).
 
 ## Deliberately out of scope
 

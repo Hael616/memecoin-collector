@@ -466,10 +466,11 @@ def load_backtest_data(
     database_path: str,
     *,
     wallet: str | None = None,
+    read_only: bool = False,
 ) -> tuple[list[EntrySnapshot], dict[str, list[ObservationSnapshot]], dict[str, str]]:
     """Load entries, observations, and wallet labels once for simulations."""
-    repository = TradeRepository(database_path)
-    wallets = resolve_wallets(database_path, wallet)
+    repository = TradeRepository(database_path, read_only=read_only)
+    wallets = resolve_wallets(database_path, wallet, read_only=read_only)
     labels = {
         watched: f"wallet_{index}"
         for index, watched in enumerate(wallets, start=1)
@@ -540,10 +541,11 @@ def run_backtest(
     *,
     wallet: str | None = None,
     config: BacktestConfig | None = None,
+    read_only: bool = False,
 ) -> BacktestReport:
     config = config or BacktestConfig()
     entries, observations_by_entry, labels = load_backtest_data(
-        database_path, wallet=wallet
+        database_path, wallet=wallet, read_only=read_only
     )
     return simulate_entries(
         entries, observations_by_entry, labels, config

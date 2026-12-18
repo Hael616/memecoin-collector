@@ -60,6 +60,46 @@ performance, and backtest reports. All fixture wallets are synthetic and labeled
 `wallet_1…N`. The tracked fixture is never modified; the demo runs against a
 temporary copy. Use `--output-dir` to write `all_reports.md`.
 
+The demo database also powers the read-only API and dashboard:
+
+```bash
+docker run --rm -p 8080:8080 memecoin-collector \
+  python -m app.api --database fixtures/demo_collector.db \
+  --host 0.0.0.0 --port 8080
+```
+
+## API and dashboard
+
+Start the local read-only API and dashboard:
+
+```bash
+python -m app.api --database fixtures/demo_collector.db
+# then open http://127.0.0.1:8080
+```
+
+The dashboard is a static, same-origin page served by the API process and needs
+no Node build, CDN, or external chart library. The API uses Python's standard
+library HTTP server, opens SQLite with `mode=ro`, and skips write migrations.
+
+Endpoints:
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /api/health` | Database readability check |
+| `GET /api/wallets` | Available `wallet_1…N` labels |
+| `GET /api/wallet-table` | Per-wallet overview rows |
+| `GET /api/wallets/{label}/performance` | Wallet PnL and mint breakdown |
+| `GET /api/wallets/{label}/intelligence` | Consistency, latency, ranges, graduation |
+| `GET /api/positions?wallet={label}` | FIFO positions and venue transitions |
+| `GET /api/post-entry?wallet={label}` | MFE/MAE, horizons, per-entry checkpoints |
+| `GET /api/backtest?wallet={label}&...` | Configurable copy-entry backtest |
+
+All endpoints are GET-only. Wallets are addressed and returned only by label;
+raw wallet addresses are never exposed. The server binds `127.0.0.1` by default;
+use a reverse proxy with authentication/TLS if exposing it beyond localhost.
+The read-only API expects a current schema: start the collector or run a report
+command once after upgrading an older database.
+
 ## How it works
 
 ```text
@@ -87,6 +127,9 @@ Design invariants:
   offsets are resolved from rules by entry, signature, mint, wallet, or
   program, persisted with each observation window, and reused by performance
   and position reports instead of assuming one global schedule.
+- **The API and dashboard are read-only and label-only.** SQLite is opened with
+  `mode=ro` and `query_only`, only GET endpoints exist, every payload reuses the
+  report layer, and raw wallet addresses never leave the database.
 - **Pools are decoded on-chain** for PumpSwap, Raydium AMM v4/CPMM/CLMM,
   Meteora DLMM, and Orca Whirlpool; other venues use labeled external fallback.
   Pool discovery also runs for direct-DEX entries without a curve account.
@@ -134,6 +177,7 @@ Collector:
 | `python -m app.sources.fomo --file wallets.json` | Import Fomo wallets |
 | `python -m app.sources.fomo --list` | List registered wallets without addresses |
 | `python -m app.demo` | Print all reports from the sanitized fixture database |
+| `python -m app.api` | Serve the read-only reports API and dashboard |
 
 Reports accept `--json` and `--database`. Most also accept `--wallet`;
 `wallet_table` always covers every configured wallet.
@@ -191,6 +235,8 @@ Core settings. The full table is in [docs/configuration.md](docs/configuration.m
 | `OBSERVATION_SECONDS` | `180` | Post-entry window |
 | `OBSERVATION_INTERVAL_SECONDS` | `10` | Checkpoint spacing |
 | `OBSERVATION_HORIZON_RULES` | none | Per-entry JSON horizon overrides |
+| `API_HOST` | `127.0.0.1` | Read-only API bind host |
+| `API_PORT` | `8080` | Read-only API bind port |
 | `SIGNATURE_BACKFILL_SECONDS` | `0` | Backfill poll interval; `0` disables |
 
 Free-tier starting point:
@@ -235,6 +281,7 @@ migrated on open.
 | `app/snapshots/` | Entry snapshot construction |
 | `app/database/` | SQLite repositories, replay, reset, watch |
 | `app/analytics/` | Wallet PnL, positions, intelligence |
+| `app/api/` | Read-only report HTTP API and static dashboard |
 | `app/strategy/` | Deterministic backtesting, parameter sweeps, walk-forward |
 | `docs/` | Brief, configuration, design decisions, roadmap |
 | `fixtures/` | Sanitized demo database and parser fixtures |

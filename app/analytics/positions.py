@@ -399,9 +399,12 @@ class _PositionAccumulator:
 
 
 def reconstruct_positions(
-    database_path: str, wallet: str | None = None
+    database_path: str,
+    wallet: str | None = None,
+    *,
+    read_only: bool = False,
 ) -> PositionReport:
-    repository = TradeRepository(database_path)
+    repository = TradeRepository(database_path, read_only=read_only)
     trades = repository.get_trades(wallet)
     entries = {
         (entry.transaction_signature, entry.wallet_address): entry

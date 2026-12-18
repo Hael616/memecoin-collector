@@ -402,9 +402,12 @@ def summarize_trades(trades: list[Trade]) -> WalletPerformance:
 
 
 def load_performance(
-    database_path: str, wallet: str | None = None
+    database_path: str,
+    wallet: str | None = None,
+    *,
+    read_only: bool = False,
 ) -> WalletPerformance:
-    repository = TradeRepository(database_path)
+    repository = TradeRepository(database_path, read_only=read_only)
     return summarize_trades(repository.get_trades(wallet))
 
 

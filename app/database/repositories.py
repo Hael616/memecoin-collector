@@ -2,6 +2,7 @@ import json
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 
 from app.database.connection import get_connection
 from app.models.entry_snapshot import EntrySnapshot
@@ -23,12 +24,20 @@ def _datetime_value(value: object) -> datetime | None:
 
 
 class TradeRepository:
-    def __init__(self, database_path: str):
+    def __init__(self, database_path: str, *, read_only: bool = False):
         self.database_path = database_path
-        self._create_tables()
+        self.read_only = read_only
+        if read_only:
+            if not Path(database_path).exists():
+                raise FileNotFoundError(f"Database not found: {database_path}")
+        else:
+            self._create_tables()
+
+    def _connection(self):
+        return get_connection(self.database_path, read_only=self.read_only)
 
     def _create_tables(self) -> None:
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             connection.executescript("""
 				CREATE TABLE IF NOT EXISTS trades (
 					signature TEXT NOT NULL,
@@ -456,7 +465,7 @@ class TradeRepository:
         """)
 
     def save_trade(self, trade: Trade) -> None:
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             connection.execute(
                 """
 				INSERT OR REPLACE INTO trades
@@ -507,7 +516,7 @@ class TradeRepository:
             query += " AND wallet = ?"
             parameters = (signature, wallet)
         query += " LIMIT 1"
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             return (
                 connection.execute(query, parameters).fetchone() is not None
             )
@@ -524,7 +533,7 @@ class TradeRepository:
         if not wallets:
             return
         seen_at = datetime.now(timezone.utc).isoformat()
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             connection.executemany(
                 """
                 INSERT OR IGNORE INTO seen_signatures (
@@ -535,7 +544,7 @@ class TradeRepository:
             )
 
     def has_seen_signature(self, signature: str, wallet: str) -> bool:
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             return (
                 connection.execute(
                     """
@@ -562,7 +571,7 @@ class TradeRepository:
         intervals_json = (
             json.dumps(list(intervals)) if intervals is not None else None
         )
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             connection.execute(
                 """
 				INSERT OR REPLACE INTO observations
@@ -580,7 +589,7 @@ class TradeRepository:
 
     def finish_observation(self, entry_key: str) -> None:
         """Mark an observation as complete."""
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             connection.execute(
                 "UPDATE observations SET status = ? WHERE entry_key = ?",
                 ("complete", entry_key),
@@ -603,7 +612,7 @@ class TradeRepository:
         intervals_json = (
             json.dumps(list(intervals)) if intervals is not None else None
         )
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             connection.execute(
                 """
                 INSERT INTO observations
@@ -640,7 +649,7 @@ class TradeRepository:
             query += " WHERE e.wallet_address = ?"
             parameters = (wallet,)
         query += " GROUP BY o.status"
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             rows = connection.execute(query, parameters).fetchall()
         return {row["status"]: row["count"] for row in rows}
 
@@ -665,7 +674,7 @@ class TradeRepository:
             raise ValueError("basis must be 'gross' or 'net'")
         column = "gross_sol" if basis == "gross" else "net_sol"
         operator = ">=" if include_start else ">"
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             rows = connection.execute(
                 f"""
                 SELECT side, COALESCE({column}, sol_amount) AS volume
@@ -710,7 +719,7 @@ class TradeRepository:
         Target time and actual capture time are stored separately for scheduling accuracy.
         Activity metrics (volumes/counts) must be derived from observed trades.
         """
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             cursor = connection.execute(
                 """
                 INSERT INTO observation_snapshots (
@@ -828,7 +837,7 @@ class TradeRepository:
 
     def save_entry_snapshot(self, snapshot: EntrySnapshot) -> bool:
         """Persist an entry once without overwriting its historical facts."""
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             cursor = connection.execute(
                 """
                 INSERT INTO entry_snapshots (
@@ -955,7 +964,7 @@ class TradeRepository:
     ) -> bool:
         """Persist raw RPC evidence once, keyed by transaction signature."""
         fetched_at = datetime.now(timezone.utc).isoformat()
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             cursor = connection.execute(
                 """
                 INSERT INTO raw_transactions (
@@ -994,7 +1003,7 @@ class TradeRepository:
         )
 
     def get_raw_transaction(self, signature: str) -> RawTransaction | None:
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 "SELECT * FROM raw_transactions WHERE signature = ?",
                 (signature,),
@@ -1014,7 +1023,7 @@ class TradeRepository:
             query += " LIMIT ?"
             parameters.append(limit)
 
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             rows = connection.execute(query, tuple(parameters)).fetchall()
 
         transactions: list[RawTransaction] = []
@@ -1025,7 +1034,7 @@ class TradeRepository:
         return transactions
 
     def count_raw_transactions(self) -> int:
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             return connection.execute(
                 "SELECT COUNT(*) FROM raw_transactions"
             ).fetchone()[0]
@@ -1055,7 +1064,7 @@ class TradeRepository:
 
     def get_trade(self, signature: str, wallet: str) -> Trade | None:
         """Return one stored trade for a wallet, or None when absent."""
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 """
                 SELECT signature, timestamp, wallet, side, mint, sol_amount,
@@ -1085,7 +1094,7 @@ class TradeRepository:
             parameters = (wallet,)
         query += " ORDER BY timestamp, signature"
 
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             rows = connection.execute(query, parameters).fetchall()
         return [self._trade_from_row(row) for row in rows]
 
@@ -1114,7 +1123,7 @@ class TradeRepository:
             parameters = (wallet,)
         query += " ORDER BY transaction_time, transaction_signature, wallet_address"
 
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             rows = connection.execute(query, parameters).fetchall()
 
         entries: list[EntrySnapshot] = []
@@ -1218,7 +1227,7 @@ class TradeRepository:
             query += " WHERE " + " AND ".join(clauses)
         query += " ORDER BY entry_snapshot_id, elapsed_seconds"
 
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             rows = connection.execute(query, tuple(parameters)).fetchall()
 
         snapshots: list[ObservationSnapshot] = []
@@ -1301,7 +1310,7 @@ class TradeRepository:
         if wallet is not None:
             query += " AND e.wallet_address = ?"
             parameters = (wallet,)
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             rows = connection.execute(query, parameters).fetchall()
 
         durations: dict[str, int] = {}
@@ -1328,7 +1337,7 @@ class TradeRepository:
         if wallet is not None:
             query += " AND e.wallet_address = ?"
             parameters = (wallet,)
-        with get_connection(self.database_path) as connection:
+        with self._connection() as connection:
             rows = connection.execute(query, parameters).fetchall()
 
         intervals: dict[str, tuple[int, ...]] = {}

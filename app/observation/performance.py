@@ -632,8 +632,9 @@ def load_performance(
     wallet: str | None = None,
     *,
     intervals: Sequence[int] | None = None,
+    read_only: bool = False,
 ) -> PerformanceReport:
-    repository = TradeRepository(database_path)
+    repository = TradeRepository(database_path, read_only=read_only)
     entries = repository.get_entry_snapshots(wallet)
     observations = repository.get_observation_snapshots(wallet=wallet)
     trades = repository.get_trades(wallet)

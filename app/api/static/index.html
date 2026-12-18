@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Memecoin Collector · Read-only dashboard</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">◎</div>
+        <div>
+          <h1>Memecoin Collector</h1>
+          <p class="subtitle">Read-only wallet intelligence dashboard</p>
+        </div>
+      </div>
+      <label class="wallet-picker">
+        <span>Wallet</span>
+        <select id="wallet-select" aria-label="Select wallet label"></select>
+      </label>
+    </header>
+
+    <main class="shell">
+      <div id="error-banner" class="error-banner" role="alert" hidden></div>
+      <nav class="tabs" id="tabs" aria-label="Report sections">
+        <button class="tab active" type="button" data-tab="overview">Overview</button>
+        <button class="tab" type="button" data-tab="wallet">Wallet</button>
+        <button class="tab" type="button" data-tab="positions">Positions</button>
+        <button class="tab" type="button" data-tab="post">Post-entry</button>
+        <button class="tab" type="button" data-tab="backtest">Backtest</button>
+      </nav>
+      <section id="view" class="view" aria-live="polite">
+        <div class="loading">Loading reports…</div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Research data only.</span>
+      <span>Wallets are labeled <code>wallet_1…N</code>; raw wallet addresses are never exposed.</span>
+      <span>Read-only API over the collector database.</span>
+    </footer>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

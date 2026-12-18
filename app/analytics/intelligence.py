@@ -441,17 +441,25 @@ def _max_consecutive_losses(positions: Sequence[Position]) -> int:
 
 
 def build_intelligence(
-    database_path: str, wallet: str, *, label: str = "wallet_1"
+    database_path: str,
+    wallet: str,
+    *,
+    label: str = "wallet_1",
+    read_only: bool = False,
 ) -> WalletIntelligence:
-    repository = TradeRepository(database_path)
+    repository = TradeRepository(database_path, read_only=read_only)
     trades = repository.get_trades(wallet)
     entries = repository.get_entry_snapshots(wallet)
     observations = repository.get_observation_snapshots(wallet=wallet)
     status_counts = repository.get_observation_status_counts(wallet)
 
-    wallet_performance = load_wallet_performance(database_path, wallet)
-    post = load_post_performance(database_path, wallet)
-    positions = reconstruct_positions(database_path, wallet).positions
+    wallet_performance = load_wallet_performance(
+        database_path, wallet, read_only=read_only
+    )
+    post = load_post_performance(database_path, wallet, read_only=read_only)
+    positions = reconstruct_positions(
+        database_path, wallet, read_only=read_only
+    ).positions
 
     round_trips = wallet_performance.round_trips
     returns = [
@@ -580,13 +588,16 @@ def build_intelligence(
 
 
 def resolve_wallets(
-    database_path: str, wallet: str | None = None
+    database_path: str,
+    wallet: str | None = None,
+    *,
+    read_only: bool = False,
 ) -> tuple[str, ...]:
     if wallet:
         return (wallet,)
     if WALLET_ADDRESSES:
         return tuple(WALLET_ADDRESSES)
-    repository = TradeRepository(database_path)
+    repository = TradeRepository(database_path, read_only=read_only)
     return tuple(sorted({trade.wallet for trade in repository.get_trades()}))
 
 
