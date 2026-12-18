@@ -248,6 +248,17 @@ class ReportService:
         wallets = self._wallets()
         return [label for label in _labels(wallets).values()]
 
+    def wallet_directory(self) -> dict[str, Any]:
+        """Return labels plus their public wallet addresses for the dashboard."""
+        wallets = self._wallets()
+        labels = _labels(wallets)
+        return {
+            "wallets": list(labels.values()),
+            "addresses": {
+                label: wallet for wallet, label in labels.items()
+            },
+        }
+
     def wallet_table(self) -> list[dict[str, Any]]:
         wallets = self._wallets()
         rows = build_rows(self.database_path, wallets, read_only=True)

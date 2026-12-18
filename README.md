@@ -97,8 +97,10 @@ automatically.
 
 The dashboard is a static, same-origin page served by the API process and needs
 no Node build, CDN, or external chart library. It shows the collector status
-badge and refreshes reports and wallet labels every 5 seconds while visible
-(except the backtest form, which refreshes when submitted). The Backfill tab
+badge and refreshes reports, wallet labels, and the public wallet-address
+mapping every 5 seconds while visible (except the backtest form, which
+refreshes when submitted). Wallet addresses appear in the wallet selector, an
+overview Wallet directory, and wallet cells in tables. The Backfill tab
 explains live-versus-catch-up collection and shows current limits, latest and
 recent cycle telemetry, and backfilled trades across wallets. The API uses
 Python's standard library HTTP server, opens SQLite with `mode=ro`, and skips
@@ -110,7 +112,7 @@ Endpoints:
 | --- | --- |
 | `GET /api/health` | Database readability check |
 | `GET /api/collector` | Collector supervision/run status |
-| `GET /api/wallets` | Available `wallet_1…N` labels |
+| `GET /api/wallets` | Available `wallet_1…N` labels + public address map |
 | `GET /api/wallet-table` | Per-wallet overview rows |
 | `GET /api/wallets/{label}/performance` | Wallet PnL and mint breakdown |
 | `GET /api/wallets/{label}/intelligence` | Consistency, latency, ranges, graduation |
@@ -119,11 +121,14 @@ Endpoints:
 | `GET /api/backfill?wallet={label}` | Settings, recent cycles, backfilled trades |
 | `GET /api/backtest?wallet={label}&...` | Configurable copy-entry backtest |
 
-All endpoints are GET-only. Wallets are addressed and returned only by label;
-raw wallet addresses are never exposed. The server binds `127.0.0.1` by default;
-use a reverse proxy with authentication/TLS if exposing it beyond localhost.
-The read-only API expects a current schema: start the collector or run a report
-command once after upgrading an older database.
+All endpoints are GET-only. Report endpoints address wallets by
+`wallet_1…N` labels; `/api/wallets` additionally returns the label-to-public-
+address map used by the dashboard so you can see which wallet is which. Raw
+addresses are not accepted as report selectors. The server binds `127.0.0.1` by
+default; use a reverse proxy with authentication/TLS if exposing it beyond
+localhost (public wallet addresses are visible to anyone who can reach the
+dashboard). The read-only API expects a current schema: start the collector or
+run a report command once after upgrading an older database.
 
 ## How it works
 
@@ -152,10 +157,10 @@ Design invariants:
   offsets are resolved from rules by entry, signature, mint, wallet, or
   program, persisted with each observation window, and reused by performance
   and position reports instead of assuming one global schedule.
-- **The API is read-only, label-only, and supervises collection.** SQLite API
-  access uses `mode=ro` and `query_only`, every payload reuses the report layer,
-  raw wallet addresses never leave the database, and a separate managed child
-  collector starts only when no collector lock is already held.
+- **The API is read-only and supervises collection.** SQLite API access uses
+  `mode=ro` and `query_only`, every payload reuses the report layer, report
+  endpoints stay label-keyed, and `/api/wallets` exposes the public address
+  directory shown by the dashboard.
 - **Pools are decoded on-chain** for PumpSwap, Raydium AMM v4/CPMM/CLMM,
   Meteora DLMM, and Orca Whirlpool; other venues use labeled external fallback.
   Pool discovery also runs for direct-DEX entries without a curve account.
@@ -169,7 +174,8 @@ Design invariants:
   WebSocket failover resubscribes all wallets.
 - **A transaction can belong to several watched wallets.** Trades are keyed by
   `(signature, wallet)`; entries use `entry_key = signature:wallet`.
-- **Reports never print addresses.** Wallets are labeled `wallet_1…N`.
+- **CLI reports label wallets `wallet_1…N`.** The dashboard additionally maps
+  labels to public wallet addresses in its directory, selector, and tables.
 
 ## Units and accounting
 

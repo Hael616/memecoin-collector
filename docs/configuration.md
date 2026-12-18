@@ -85,14 +85,17 @@ The CLI flags `--host`, `--port`, and `--database` override `API_HOST`,
   from a hash of the resolved database path; they never contain wallet data.
 - The dashboard polls `/api/collector`, `/api/wallets`, and the active report
   endpoint every 5 seconds while the page is visible, updates the collector
-  status badge, and adds newly observed wallet labels automatically. The
-  backtest tab does not auto-rerun over form input.
+  status badge, adds newly observed wallet labels automatically, and refreshes
+  the public wallet-address directory shown in the selector, overview key, and
+  tables. The backtest tab does not auto-rerun over form input.
 - All API handlers are read-only GETs. The database is opened with SQLite
   `mode=ro` plus `PRAGMA query_only=ON`; repository schema creation and
   migrations are skipped in read-only mode. Only the managed collector child
   writes collection data.
-- Wallets are accepted and returned only as `wallet_1…N` labels. Unknown
-  labels and raw wallet addresses return `404` without echoing the input.
+- Report endpoints accept and return `wallet_1…N` labels. `/api/wallets`
+  returns both labels and the label-to-public-address map used by the
+  dashboard. Unknown labels and raw wallet addresses passed as selectors return
+  `404` without echoing the input.
 - Invalid query parameters return `400`; writes such as `POST` return `405`.
 - The default bind is `127.0.0.1`. Bind `0.0.0.0` only in a container or behind
   a reverse proxy with authentication/TLS.

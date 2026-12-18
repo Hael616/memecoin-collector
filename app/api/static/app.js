@@ -2,6 +2,7 @@
 
 const state = {
   wallets: [],
+  addresses: {},
   wallet: null,
   tab: "overview",
   refreshing: false,
@@ -231,12 +232,32 @@ function setActiveTab() {
   });
 }
 
+function addressFor(label) {
+  return state.addresses[label] || "";
+}
+
+function walletWithAddress(label) {
+  const address = addressFor(label);
+  return el(
+    "span",
+    { class: "wallet-cell" },
+    el("strong", { text: label }),
+    address
+      ? el("code", { class: "wallet-address", text: address })
+      : null
+  );
+}
+
 function populateWalletSelect() {
   const select = byId("wallet-select");
   select.replaceChildren(
-    ...state.wallets.map((label) =>
-      el("option", { value: label, text: label })
-    )
+    ...state.wallets.map((label) => {
+      const address = addressFor(label);
+      return el("option", {
+        value: label,
+        text: address ? `${label} · ${address}` : label,
+      });
+    })
   );
   if (!state.wallet || !state.wallets.includes(state.wallet)) {
     state.wallet = state.wallets[0] || null;
@@ -249,8 +270,20 @@ async function renderOverview(seq) {
   const data = await api("/api/wallet-table");
   if (seq !== renderSeq) return null;
   const rows = data.rows || [];
+  const directoryRows = state.wallets.map((label) => ({
+    wallet: label,
+    address: addressFor(label) || "n/a",
+  }));
+  const directoryColumns = [
+    { label: "Label", render: (row) => badge(row.wallet) },
+    {
+      label: "Public wallet address",
+      render: (row) =>
+        el("code", { class: "wallet-address full", text: row.address }),
+    },
+  ];
   const columns = [
-    { label: "Wallet", key: "wallet" },
+    { label: "Wallet", render: (row) => walletWithAddress(row.wallet) },
     { label: "Buys", key: "buys", className: "num" },
     { label: "Sells", key: "sells", className: "num" },
     { label: "Round trips", key: "round_trips", className: "num" },
@@ -287,10 +320,19 @@ async function renderOverview(seq) {
       render: (row) => fmtRate(row.win_rate_pct),
     },
   ];
-  return panel(
-    "Wallet overview",
-    "All wallets in the collector database · labels only",
-    table(columns, rows)
+  return el(
+    "div",
+    { class: "stack" },
+    panel(
+      "Wallet directory",
+      "Public addresses mapped to stable dashboard labels",
+      table(directoryColumns, directoryRows)
+    ),
+    panel(
+      "Wallet overview",
+      "All wallets in the collector database",
+      table(columns, rows)
+    )
   );
 }
 
@@ -472,7 +514,7 @@ async function renderPositions(seq) {
     ["Curve → pool exits", fmtInt(data.curve_to_pool_positions)],
   ]);
   const columns = [
-    { label: "Wallet", key: "wallet" },
+    { label: "Wallet", render: (row) => walletWithAddress(row.wallet) },
     { label: "Mint", render: (row) => short(row.mint, 12) },
     { label: "Venue", render: venueLabel },
     { label: "Entry", render: (row) => fmtTime(row.entry_time) },
@@ -642,7 +684,7 @@ function backtestResult(data) {
   const configNote = `position ${config.position_sol ?? "n/a"} SOL · fee ${config.fee_bps ?? "n/a"} bps · slippage ${config.slippage_bps ?? "n/a"} bps · TP ${config.take_profit_pct ?? "off"} · SL ${config.stop_loss_pct ?? "off"} · max hold ${config.max_holding_seconds ?? "off"}s`;
   const skippedNote = `Skipped: unpriced ${fmtInt(skipped.unpriced)}, no checkpoints ${fmtInt(skipped.no_checkpoints)}, filters ${fmtInt(skipped.filters)}`;
   const tradeColumns = [
-    { label: "Wallet", key: "wallet" },
+    { label: "Wallet", render: (row) => walletWithAddress(row.wallet) },
     { label: "Mint", render: (row) => short(row.mint, 12) },
     { label: "Status", render: (row) => statusBadge(row.status) },
     { label: "Exit reason", key: "exit_reason" },
@@ -783,7 +825,7 @@ async function renderBackfill(seq) {
   const byWallet = backfilled.by_wallet || [];
   const tradeColumns = [
     { label: "Time", render: (row) => row.timestamp_human || fmtTime(row.timestamp) },
-    { label: "Wallet", key: "wallet" },
+    { label: "Wallet", render: (row) => walletWithAddress(row.wallet) },
     {
       label: "Side",
       render: (row) => badge(row.side, row.side === "buy" ? "good" : "warn"),
@@ -1020,8 +1062,13 @@ async function refreshLiveData() {
   try {
     const data = await api("/api/wallets");
     const wallets = data.wallets || [];
-    if (JSON.stringify(wallets) !== JSON.stringify(state.wallets)) {
+    const addresses = data.addresses || {};
+    if (
+      JSON.stringify(wallets) !== JSON.stringify(state.wallets) ||
+      JSON.stringify(addresses) !== JSON.stringify(state.addresses)
+    ) {
       state.wallets = wallets;
+      state.addresses = addresses;
       populateWalletSelect();
     }
     if (state.tab !== "backtest") {
@@ -1053,6 +1100,7 @@ async function init() {
   try {
     const data = await api("/api/wallets");
     state.wallets = data.wallets || [];
+    state.addresses = data.addresses || {};
   } catch (error) {
     setError(error.message);
   }

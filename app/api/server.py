@@ -159,7 +159,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                     }
                 )
             elif path == "/api/wallets":
-                payload = {"wallets": self.service.wallet_labels()}
+                payload = self.service.wallet_directory()
             elif path == "/api/wallet-table":
                 payload = {"rows": self.service.wallet_table()}
             elif path == "/api/positions":

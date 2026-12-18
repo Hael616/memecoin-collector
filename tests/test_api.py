@@ -79,7 +79,13 @@ def test_health_wallets_table_and_dashboard_assets(tmp_path: Path):
 
             wallets = client.get("/api/wallets")
             assert wallets.status_code == 200
-            assert wallets.json() == {"wallets": ["wallet_1", "wallet_2"]}
+            assert wallets.json() == {
+                "wallets": ["wallet_1", "wallet_2"],
+                "addresses": {
+                    "wallet_1": RAW_WALLETS[0],
+                    "wallet_2": RAW_WALLETS[1],
+                },
+            }
 
             table = client.get("/api/wallet-table")
             assert table.status_code == 200
@@ -109,6 +115,8 @@ def test_health_wallets_table_and_dashboard_assets(tmp_path: Path):
             assert "/api/backfill" in script.text
             assert "renderBackfill" in script.text
             assert "refreshLiveData" in script.text
+            assert "walletWithAddress" in script.text
+            assert "Wallet directory" in script.text
             assert 'data-tab="backfill"' in dashboard.text
             for raw_wallet in RAW_WALLETS:
                 assert raw_wallet not in dashboard.text

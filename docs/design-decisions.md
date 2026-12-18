@@ -327,21 +327,23 @@ current global spacing at report time when no schedule was persisted. An empty
 or invalid schedule is rejected during rule parsing so a typo cannot silently
 disable observation collection.
 
-## 20. API and dashboard are read-only, stdlib-only, and label-only
+## 20. API and dashboard are read-only and stdlib-only
 
 **Decision.** Serve JSON reports and a vanilla static dashboard from a
 `ThreadingHTTPServer` in `app/api/`. Reuse the existing report loaders with a
 `read_only=True` path that opens SQLite via `file:…?mode=ro` plus
 `PRAGMA query_only=ON` and skips repository schema creation/migrations. Expose
 GET-only endpoints for wallet table, performance, intelligence, positions,
-post-entry performance, and backtest. Address and return wallets exclusively as
-`wallet_1…N` labels. Serve dashboard HTML/CSS/JS from the same origin.
+post-entry performance, backfill diagnostics, and backtest. Address report
+endpoints with `wallet_1…N` labels and serve dashboard HTML/CSS/JS from the same
+origin.
 
 **Why.** A research dashboard should not add a web framework, Node build chain,
 or outbound CDN dependency to a local collector, and it must not mutate the
-database the collector is writing. Label-only JSON makes the dashboard safe to
-share without leaking configured wallet addresses. Recomputing from existing
-report functions keeps API, CLI, and demo numbers identical.
+database the collector is writing. Label-keyed reports keep joins stable while
+the separate wallet directory can expose public addresses for identification.
+Recomputing from existing report functions keeps API, CLI, and demo numbers
+identical.
 
 **Trade-off.** The read-only API will not migrate an older schema; users must
 open the database with a writable collector/report path once after an upgrade.
@@ -401,3 +403,25 @@ pruned to a bounded history; very frequent polling still writes periodically.
 The UI reports process-start environment settings and does not edit them, and
 the dashboard text explicitly calls out that backfill currently checks only the
 latest per-wallet signature page rather than full paginated history.
+
+
+## 23. Dashboard maps labels to public wallet addresses
+
+**Decision.** Keep report endpoints keyed by `wallet_1…N` labels, but extend
+`GET /api/wallets` to return both the label list and an `addresses` map from
+label to public Solana wallet address. The dashboard uses that map to show full
+addresses in the wallet selector, an overview Wallet directory table, and wallet
+cells in positions/backtests/backfilled trades. Raw addresses are not accepted
+as selectors, static assets contain no addresses, and backfill telemetry still
+stores counts only.
+
+**Why.** Labels keep reports stable and joins simple, but researchers need to
+know which real public wallet a label corresponds to. Wallet addresses are
+public chain data, so showing the mapping in a local dashboard is useful and
+does not reveal secrets such as `.env` values, API keys, or RPC credentials.
+
+**Trade-off.** Anyone who can reach a remotely exposed dashboard can see which
+wallets are being researched and correlate their activity. The default bind is
+localhost; keep authentication/TLS in front of any remote deployment. Wallet
+order changes can relabel entries when a new address sorts earlier, so the
+label is a display index while the exposed address remains the stable identity.
