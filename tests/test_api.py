@@ -267,9 +267,13 @@ def test_backfill_endpoint_reports_settings_cycles_and_backfilled_trades(
             assert response.status_code == 200
             payload = response.json()
             assert payload["wallet"] == "all"
-            assert payload["settings"]["periodic_enabled"] is True
-            assert payload["settings"]["backfill_limit"] >= 1
-            assert payload["settings"]["max_per_cycle"] >= 1
+            settings = payload["settings"]
+            assert settings["periodic_enabled"] == (
+                settings["backfill_seconds"] > 0
+            )
+            assert settings["backfill_limit"] >= 1
+            assert settings["max_per_cycle"] >= 1
+            assert "initial_pass_when_periodic_off" in settings
             assert payload["cycles"][0]["mode"] == "initial"
             assert payload["cycles"][0]["signatures_scheduled"] == 4
             assert payload["cycles"][0]["signatures_seen"] == 1
